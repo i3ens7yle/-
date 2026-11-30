@@ -349,3 +349,76 @@ func TestPhotoAccessAndBackup(t *testing.T) {
 		t.Fatal("old photo should be deleted")
 	}
 }
+
+func desc(v float64) []float64 {
+	d := make([]float64, 128)
+	for i := range d {
+		d[i] = v
+	}
+	return d
+}
+
+func TestFaceScan(t *testing.T) {
+	e := newEnv(t)
+	e.setupShop()
+	faceIn := func(dist float64) map[string]any {
+		return e.call(e.admin, "POST", "/api/punch", map[string]any{"id": "E01", "face": true, "distance": dist, "photo": photo})
+	}
+	// ต้องลงทะเบียนหน้าก่อน + ต้องได้รับความยินยอม
+	fails(t, faceIn(0.3), "BAD")
+	fails(t, e.call(e.admin, "POST", "/api/admin/face", map[string]any{"empId": "E01", "descriptors": [][]float64{desc(0.1)}}), "BAD")
+	fails(t, e.call(e.admin, "POST", "/api/admin/face", map[string]any{"empId": "E01", "descriptors": [][]float64{{1, 2}}, "consent": true}), "BAD")
+	ok(t, e.call(e.admin, "POST", "/api/admin/face", map[string]any{"empId": "E01", "descriptors": [][]float64{desc(0.1), desc(0.11)}, "consent": true}))
+	if n := ok(t, e.call(e.admin, "GET", "/api/admin/employees", nil))["faces"].(map[string]any)["E01"]; n != 2.0 {
+		t.Fatal(n)
+	}
+	// มือถือ (ไม่มีคุกกี้เจ้าของร้าน) ปลอมเป็นสแกนหน้าไม่ได้
+	fails(t, e.call(e.phone, "POST", "/api/punch", map[string]any{"id": "E01", "face": true, "distance": 0.2}), "ADMIN")
+	fails(t, faceIn(0.55), "BAD") // ไม่ตรงพอ
+
+	r := ok(t, faceIn(0.3)) // 16:00 เข้างาน
+	if r["type"] != "IN" || e.s.punches[0].Channel != "face" || e.s.punches[0].DeviceName != "สแกนหน้า (ตรงกัน 70%)" {
+		t.Fatalf("%v %+v", r, e.s.punches[0])
+	}
+	e.now = e.now.Add(90 * time.Minute) // เดินผ่านกล้องระหว่างกะ → ไม่ลงออก
+	r = ok(t, faceIn(0.3))
+	if r["skipped"] != true || r["reason"] != "อยู่ในกะแล้ว (เข้างาน 16:00)" || len(e.s.punches) != 1 {
+		t.Fatal(r)
+	}
+	e.now = e.now.Add(7 * time.Hour) // 00:30 ออกงาน
+	if r = ok(t, faceIn(0.3)); r["type"] != "OUT" {
+		t.Fatal(r)
+	}
+	e.now = e.now.Add(10 * time.Minute) // เดินกลับมาหยิบของ → ไม่ลงเข้าใหม่
+	if r = ok(t, faceIn(0.3)); r["skipped"] != true {
+		t.Fatal(r)
+	}
+	e.now = e.now.Add(15 * time.Hour) // วันถัดไป
+	r = ok(t, faceIn(0.3))
+	if r["type"] != "IN" {
+		t.Fatal(r)
+	}
+
+	// ยกเลิก (กล้องจำผิดคน) ภายใน 3 นาที
+	photoFile := filepath.Join(e.s.photoDir(), filepath.FromSlash(e.s.punches[2].Photo))
+	fails(t, e.call(e.phone, "POST", "/api/admin/undo", map[string]any{"ts": r["ts"], "id": "E01"}), "ADMIN")
+	ok(t, e.call(e.admin, "POST", "/api/admin/undo", map[string]any{"ts": r["ts"], "id": "E01"}))
+	if len(e.s.punches) != 2 {
+		t.Fatal(len(e.s.punches))
+	}
+	if _, err := os.Stat(photoFile); err == nil {
+		t.Fatal("undo should delete photo")
+	}
+	s2, _ := openStore(e.s.dir)
+	if len(s2.punches) != 2 || len(s2.faces) != 1 {
+		t.Fatal("undo must persist", len(s2.punches))
+	}
+	r = ok(t, faceIn(0.3))
+	e.now = e.now.Add(4 * time.Minute)
+	fails(t, e.call(e.admin, "POST", "/api/admin/undo", map[string]any{"ts": r["ts"], "id": "E01"}), "BAD") // เกิน 3 นาที
+
+	ok(t, e.call(e.admin, "POST", "/api/admin/face/delete", map[string]any{"empId": "E01"}))
+	if len(e.s.faces) != 0 {
+		t.Fatal("delete face")
+	}
+}

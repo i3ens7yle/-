@@ -294,6 +294,15 @@
 
   g.App = {
     $: $, $$: $$, esc: esc, pad: pad, api: api, store: store, header: header, tickClock: tickClock,
-    notice: notice, deviceInfo: deviceInfo, takePhoto: takePhoto, createFlow: createFlow, qr: qr
+    notice: notice, deviceInfo: deviceInfo, takePhoto: takePhoto, createFlow: createFlow, qr: qr,
+    snap: function (v) { return both(v, v.videoWidth, v.videoHeight); },
+    canWebcam: function () { return !!(g.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia); },
+    beep: function (ok) {
+      try {
+        var C = g.AudioContext || g.webkitAudioContext, c = new C(), o = c.createOscillator(), v = c.createGain();
+        o.frequency.value = ok ? 880 : 330; v.gain.value = 0.15; o.connect(v); v.connect(c.destination);
+        o.start(); o.stop(c.currentTime + (ok ? 0.18 : 0.35));
+      } catch (e) { /* ไม่มีเสียงก็ได้ */ }
+    }
   };
 })(window);

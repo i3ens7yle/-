@@ -67,6 +67,9 @@ type Settings struct {
 	PhotoKeepDays  int    `json:"photoKeepDays"`
 	BackupKeepDays int    `json:"backupKeepDays"`
 	Port           int    `json:"port"`
+	FaceMode       bool   `json:"faceMode"`
+	FaceMinShiftH  int    `json:"faceMinShiftHours"`
+	FaceCooldownM  int    `json:"faceCooldownMinutes"`
 	Secret         string `json:"secret"`
 }
 
@@ -102,6 +105,14 @@ type Device struct {
 	Note       string `json:"note"`
 }
 
+// ข้อมูลใบหน้า: ตัวเลข 128 ค่าต่อภาพ (ไม่ได้เก็บรูปหน้า) ใช้เทียบว่าเป็นใคร
+type FaceRec struct {
+	EmpID       string      `json:"empId"`
+	Descriptors [][]float64 `json:"descriptors"`
+	Consent     int64       `json:"consent"`
+	Updated     int64       `json:"updated"`
+}
+
 type feedItem struct {
 	TS    int64  `json:"ts"`
 	Name  string `json:"name"`
@@ -124,6 +135,7 @@ type Store struct {
 	emps     []Employee
 	punches  []Punch
 	devs     []Device
+	faces    []FaceRec
 	fails    map[string]*failInfo
 	feed     []feedItem
 	lastMain string
@@ -138,6 +150,7 @@ func defaultSettings() Settings {
 	return Settings{
 		ShopName: "อาม่า แคมป์", RequirePhoto: true, KioskPhoto: true, MinGapMinutes: 2, MaxShiftHours: 16,
 		PhotoKeepDays: 180, BackupKeepDays: 60, Port: 8080, Secret: randHex(32),
+		FaceMode: true, FaceMinShiftH: 4, FaceCooldownM: 30,
 	}
 }
 
@@ -182,6 +195,18 @@ func openStore(dir string) (*Store, error) {
 	if s.devs == nil {
 		s.devs = []Device{}
 	}
+	if err := readJSON(s.path("faces.json"), &s.faces); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("อ่าน faces.json ไม่ได้: %w", err)
+	}
+	if s.faces == nil {
+		s.faces = []FaceRec{}
+	}
+	if s.set.FaceMinShiftH <= 0 {
+		s.set.FaceMinShiftH = 4
+	}
+	if s.set.FaceCooldownM <= 0 {
+		s.set.FaceCooldownM = 30
+	}
 	return s, s.saveSettings()
 }
 
@@ -209,6 +234,21 @@ func writeJSON(p string, v any) error {
 func (s *Store) saveSettings() error  { return writeJSON(s.path("settings.json"), s.set) }
 func (s *Store) saveEmployees() error { return writeJSON(s.path("employees.json"), s.emps) }
 func (s *Store) saveDevices() error   { return writeJSON(s.path("devices.json"), s.devs) }
+func (s *Store) saveFaces() error     { return writeJSON(s.path("faces.json"), s.faces) }
+
+// เขียนไฟล์บันทึกเวลาใหม่ทั้งไฟล์ (ใช้ตอนยกเลิกรายการ)
+func (s *Store) rewritePunches() error {
+	var buf bytes.Buffer
+	for _, p := range s.punches {
+		b, _ := json.Marshal(p)
+		buf.Write(append(b, '\n'))
+	}
+	tmp := s.path("punches.jsonl.tmp")
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path("punches.jsonl"))
+}
 
 func (s *Store) loadPunches() error {
 	b, err := os.ReadFile(s.path("punches.jsonl"))
@@ -566,6 +606,10 @@ func (s *Store) routes() http.Handler {
 	mux.HandleFunc("GET /api/admin/settings", s.api(true, s.apiGetSettings))
 	mux.HandleFunc("POST /api/admin/settings", s.api(true, s.apiSaveSettings))
 	mux.HandleFunc("POST /api/admin/startup", s.api(true, s.apiStartup))
+	mux.HandleFunc("GET /api/admin/faces", s.api(true, s.apiFaces))
+	mux.HandleFunc("POST /api/admin/face", s.api(true, s.apiSaveFace))
+	mux.HandleFunc("POST /api/admin/face/delete", s.api(true, s.apiDeleteFace))
+	mux.HandleFunc("POST /api/admin/undo", s.api(true, s.apiUndo))
 	mux.HandleFunc("GET /api/admin/export.xlsx", s.withAdmin(s.exportXLSX))
 	mux.HandleFunc("GET /api/admin/backup.zip", s.withAdmin(s.backupZip))
 	mux.HandleFunc("GET /photo/", s.withAdmin(s.servePhoto))
@@ -602,13 +646,15 @@ func (s *Store) apiEmployees(w http.ResponseWriter, r *http.Request) (map[string
 }
 
 type punchIn struct {
-	ID     string `json:"id"`
-	PIN    string `json:"pin"`
-	Type   string `json:"type"`
-	Photo  string `json:"photo"`
-	Thumb  string `json:"thumb"`
-	Device *devIn `json:"device"`
-	Kiosk  bool   `json:"kiosk"`
+	ID       string  `json:"id"`
+	PIN      string  `json:"pin"`
+	Type     string  `json:"type"`
+	Photo    string  `json:"photo"`
+	Thumb    string  `json:"thumb"`
+	Device   *devIn  `json:"device"`
+	Kiosk    bool    `json:"kiosk"`
+	Face     bool    `json:"face"`
+	Distance float64 `json:"distance"`
 }
 
 func (s *Store) apiLogin(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
@@ -640,8 +686,11 @@ func (s *Store) apiPunch(w http.ResponseWriter, r *http.Request) (map[string]any
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
-	if in.Kiosk && !s.isAdmin(r) {
+	if (in.Kiosk || in.Face) && !s.isAdmin(r) {
 		return nil, uerr("หน้าจอร้านยังไม่ได้เข้าสู่ระบบ", "ADMIN")
+	}
+	if in.Face {
+		return s.facePunch(in)
 	}
 	e, err := s.auth(in.ID, in.PIN)
 	if err != nil {
@@ -684,7 +733,7 @@ func (s *Store) apiPunch(w http.ResponseWriter, r *http.Request) (map[string]any
 	if len(s.feed) > 15 {
 		s.feed = s.feed[len(s.feed)-15:]
 	}
-	return map[string]any{"name": e.Name, "type": p.Type, "label": typeLabel[p.Type], "time": now.Format("15:04:05"), "date": thaiDateT(now)}, nil
+	return map[string]any{"name": e.Name, "type": p.Type, "label": typeLabel[p.Type], "time": now.Format("15:04:05"), "date": thaiDateT(now), "ts": p.TS, "id": e.ID}, nil
 }
 
 // ── เจ้าของร้าน ──
@@ -819,7 +868,7 @@ func (s *Store) apiDay(w http.ResponseWriter, r *http.Request) (map[string]any, 
 		}
 		entries = append(entries, map[string]any{
 			"ts": p.TS, "name": p.Name, "id": p.ID, "type": p.Type, "label": typeLabel[p.Type],
-			"time": tOf(p.TS).Format("15:04:05"), "kiosk": p.Channel == "kiosk", "deviceId": p.DeviceID,
+			"time": tOf(p.TS).Format("15:04:05"), "kiosk": p.Channel != "phone", "deviceId": p.DeviceID,
 			"deviceName": p.DeviceName, "flags": p.Flags, "photo": photo,
 		})
 	}
@@ -851,7 +900,7 @@ func (s *Store) apiDevice(w http.ResponseWriter, r *http.Request) (map[string]an
 }
 
 func (s *Store) apiAdminEmployees(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
-	return map[string]any{"employees": s.emps}, nil
+	return map[string]any{"employees": s.emps, "faces": s.faceCounts()}, nil
 }
 
 func (s *Store) apiSaveEmployees(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
@@ -889,7 +938,7 @@ func (s *Store) apiSaveEmployees(w http.ResponseWriter, r *http.Request) (map[st
 		clean = append(clean, e)
 	}
 	s.emps = clean
-	return map[string]any{"employees": s.emps}, s.saveEmployees()
+	return map[string]any{"employees": s.emps, "faces": s.faceCounts()}, s.saveEmployees()
 }
 
 func (s *Store) apiGetSettings(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
@@ -898,6 +947,7 @@ func (s *Store) apiGetSettings(w http.ResponseWriter, r *http.Request) (map[stri
 		"minGapMinutes": s.set.MinGapMinutes, "maxShiftHours": s.set.MaxShiftHours,
 		"photoKeepDays": s.set.PhotoKeepDays, "backupKeepDays": s.set.BackupKeepDays,
 		"addresses": lanURLs(s.set.Port), "dataDir": s.dir, "local": isLoopback(r),
+		"faceMode": s.set.FaceMode, "faceMinShiftHours": s.set.FaceMinShiftH, "faceCooldownMinutes": s.set.FaceCooldownM,
 		"startup": startupState(),
 	}, nil
 }
@@ -910,6 +960,9 @@ func (s *Store) apiSaveSettings(w http.ResponseWriter, r *http.Request) (map[str
 		MinGapMinutes int    `json:"minGapMinutes"`
 		PhotoKeepDays int    `json:"photoKeepDays"`
 		NewPIN        string `json:"newPin"`
+		FaceMode      bool   `json:"faceMode"`
+		FaceMinShiftH int    `json:"faceMinShiftHours"`
+		FaceCooldownM int    `json:"faceCooldownMinutes"`
 	}
 	if err := decode(r, &in); err != nil {
 		return nil, err
@@ -920,6 +973,9 @@ func (s *Store) apiSaveSettings(w http.ResponseWriter, r *http.Request) (map[str
 	s.set.RequirePhoto, s.set.KioskPhoto = in.RequirePhoto, in.KioskPhoto
 	s.set.MinGapMinutes = clamp(in.MinGapMinutes, 0, 120)
 	s.set.PhotoKeepDays = clamp(in.PhotoKeepDays, 0, 3650)
+	s.set.FaceMode = in.FaceMode
+	s.set.FaceMinShiftH = clamp(in.FaceMinShiftH, 1, 12)
+	s.set.FaceCooldownM = clamp(in.FaceCooldownM, 1, 240)
 	if in.NewPIN != "" {
 		if !pinRe.MatchString(in.NewPIN) {
 			return nil, uerr("รหัสเจ้าของร้านต้องเป็นตัวเลข 4–8 หลัก", "BAD")
@@ -1171,7 +1227,7 @@ func (s *Store) maintenance() {
 	dst := filepath.Join(s.backupDir(), today)
 	if _, err := os.Stat(dst); errors.Is(err, fs.ErrNotExist) {
 		if err := os.MkdirAll(dst, 0o755); err == nil {
-			for _, f := range []string{"settings.json", "employees.json", "devices.json", "punches.jsonl"} {
+			for _, f := range []string{"settings.json", "employees.json", "devices.json", "faces.json", "punches.jsonl"} {
 				if _, err := os.Stat(s.path(f)); err == nil {
 					if err := copyFile(s.path(f), filepath.Join(dst, f)); err != nil {
 						log.Printf("สำรอง %s ไม่สำเร็จ: %v", f, err)
@@ -1208,7 +1264,7 @@ func (s *Store) backupZip(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	for _, f := range []string{"settings.json", "employees.json", "devices.json", "punches.jsonl"} {
+	for _, f := range []string{"settings.json", "employees.json", "devices.json", "faces.json", "punches.jsonl"} {
 		b, err := os.ReadFile(s.path(f))
 		if err != nil {
 			continue
@@ -1407,4 +1463,179 @@ func main() {
 		fmt.Println("เซิร์ฟเวอร์หยุดทำงาน:", err)
 		pause()
 	}
+}
+
+// ───────────────────────── สแกนหน้า ─────────────────────────
+
+const faceMatchMax = 0.5 // ระยะห่างใบหน้าสูงสุดที่ยอมรับ (ต้องตรงกับ face.js)
+
+// เลือกเข้า/ออกให้เอง: กันเดินผ่านกล้องระหว่างกะแล้วถูกลงออก และกันลงซ้ำหลังเพิ่งออก
+func (s *Store) autoType(last *Punch, now int64) (string, string) {
+	if last == nil {
+		return "IN", ""
+	}
+	el := now - last.TS
+	if last.Type == "IN" {
+		switch {
+		case el < int64(s.set.FaceMinShiftH)*3600000:
+			return "", "อยู่ในกะแล้ว (เข้างาน " + hm(last.TS) + ")"
+		case el < int64(s.set.MaxShiftHours)*3600000:
+			return "OUT", ""
+		}
+		return "IN", ""
+	}
+	if el < int64(s.set.FaceCooldownM)*60000 {
+		return "", "เพิ่งออกงานไปเมื่อ " + hm(last.TS)
+	}
+	return "IN", ""
+}
+
+func (s *Store) faceOf(id string) *FaceRec {
+	for i := range s.faces {
+		if s.faces[i].EmpID == id {
+			return &s.faces[i]
+		}
+	}
+	return nil
+}
+
+func (s *Store) facePunch(in punchIn) (map[string]any, error) {
+	e := s.emp(in.ID)
+	if e == nil || !e.Active || s.faceOf(e.ID) == nil {
+		return nil, uerr("ไม่พบข้อมูลใบหน้าของพนักงานคนนี้", "BAD")
+	}
+	if in.Distance < 0 || in.Distance >= faceMatchMax || math.IsNaN(in.Distance) {
+		return nil, uerr("ใบหน้าไม่ตรงพอ กรุณามองกล้องอีกครั้ง", "BAD")
+	}
+	now := nowFunc().In(ict)
+	typ, reason := s.autoType(s.lastPunch(e.ID), now.UnixMilli())
+	if typ == "" {
+		return map[string]any{"skipped": true, "reason": reason, "name": e.Name, "id": e.ID}, nil
+	}
+	pct := int(math.Round((1 - in.Distance) * 100))
+	p := Punch{TS: now.UnixMilli(), ID: e.ID, Name: e.Name, Type: typ, Channel: "face", DeviceName: fmt.Sprintf("สแกนหน้า (ตรงกัน %d%%)", pct)}
+	if in.Photo != "" {
+		rel, err := s.savePhoto(in.Photo, e, typ, now)
+		if err != nil {
+			return nil, err
+		}
+		p.Photo = rel
+	}
+	if err := s.appendPunch(p); err != nil {
+		return nil, fmt.Errorf("บันทึกไม่สำเร็จ: %w", err)
+	}
+	s.feed = append(s.feed, feedItem{TS: p.TS, Name: e.Name, Type: typ, Label: typeLabel[typ], Time: hm(p.TS), Kiosk: true})
+	if len(s.feed) > 15 {
+		s.feed = s.feed[len(s.feed)-15:]
+	}
+	return map[string]any{"name": e.Name, "type": typ, "label": typeLabel[typ], "time": now.Format("15:04:05"), "date": thaiDateT(now), "ts": p.TS, "id": e.ID}, nil
+}
+
+// ยกเลิกรายการที่เพิ่งลง (กล้องจำผิดคน) ได้ภายใน 3 นาที
+func (s *Store) apiUndo(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
+	var in struct {
+		TS int64  `json:"ts"`
+		ID string `json:"id"`
+	}
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	for i := len(s.punches) - 1; i >= 0; i-- {
+		p := s.punches[i]
+		if p.TS != in.TS || p.ID != in.ID {
+			continue
+		}
+		if p.Channel == "phone" || nowMS()-p.TS > 3*60000 {
+			return nil, uerr("ยกเลิกรายการนี้ไม่ได้แล้ว", "BAD")
+		}
+		s.punches = append(s.punches[:i:i], s.punches[i+1:]...)
+		if err := s.rewritePunches(); err != nil {
+			return nil, err
+		}
+		if p.Photo != "" {
+			_ = os.Remove(filepath.Join(s.photoDir(), filepath.FromSlash(p.Photo)))
+		}
+		feed := s.feed[:0]
+		for _, f := range s.feed {
+			if f.TS != p.TS {
+				feed = append(feed, f)
+			}
+		}
+		s.feed = feed
+		return nil, nil
+	}
+	return nil, uerr("ไม่พบรายการนี้", "BAD")
+}
+
+func (s *Store) apiFaces(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
+	out := []map[string]any{}
+	for _, f := range s.faces {
+		if e := s.emp(f.EmpID); e != nil && e.Active && len(f.Descriptors) > 0 {
+			out = append(out, map[string]any{"empId": e.ID, "name": e.Name, "descriptors": f.Descriptors})
+		}
+	}
+	return map[string]any{"faces": out, "faceMode": s.set.FaceMode}, nil
+}
+
+func (s *Store) apiSaveFace(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
+	var in struct {
+		EmpID       string      `json:"empId"`
+		Descriptors [][]float64 `json:"descriptors"`
+		Consent     bool        `json:"consent"`
+	}
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	e := s.emp(in.EmpID)
+	if e == nil {
+		return nil, uerr("ไม่พบพนักงาน — กดบันทึกรายชื่อก่อน", "BAD")
+	}
+	if !in.Consent {
+		return nil, uerr("ต้องได้รับความยินยอมจากพนักงานก่อนเก็บข้อมูลใบหน้า", "BAD")
+	}
+	if len(in.Descriptors) < 1 || len(in.Descriptors) > 20 {
+		return nil, uerr("ต้องมีภาพใบหน้า 1–20 ภาพ", "BAD")
+	}
+	for _, d := range in.Descriptors {
+		if len(d) != 128 {
+			return nil, uerr("ข้อมูลใบหน้าไม่ถูกต้อง", "BAD")
+		}
+		for _, v := range d {
+			if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 2 {
+				return nil, uerr("ข้อมูลใบหน้าไม่ถูกต้อง", "BAD")
+			}
+		}
+	}
+	now := nowMS()
+	if f := s.faceOf(e.ID); f != nil {
+		f.Descriptors, f.Consent, f.Updated = in.Descriptors, now, now
+	} else {
+		s.faces = append(s.faces, FaceRec{EmpID: e.ID, Descriptors: in.Descriptors, Consent: now, Updated: now})
+	}
+	return map[string]any{"faces": s.faceCounts()}, s.saveFaces()
+}
+
+func (s *Store) apiDeleteFace(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
+	var in struct {
+		EmpID string `json:"empId"`
+	}
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	out := s.faces[:0]
+	for _, f := range s.faces {
+		if f.EmpID != in.EmpID {
+			out = append(out, f)
+		}
+	}
+	s.faces = out
+	return map[string]any{"faces": s.faceCounts()}, s.saveFaces()
+}
+
+func (s *Store) faceCounts() map[string]int {
+	m := map[string]int{}
+	for _, f := range s.faces {
+		m[f.EmpID] = len(f.Descriptors)
+	}
+	return m
 }

@@ -83,10 +83,7 @@ func (s *Store) exportXLSX(w http.ResponseWriter, r *http.Request) {
 	_, _ = f.NewSheet(s4)
 	data = [][]any{}
 	for _, p := range all {
-		ch := "มือถือพนักงาน"
-		if p.Channel == "kiosk" {
-			ch = "เครื่องของร้าน"
-		}
+		ch := map[string]string{"phone": "มือถือพนักงาน", "kiosk": "เครื่องของร้าน (PIN)", "face": "สแกนหน้า"}[p.Channel]
 		data = append(data, []any{tOf(p.TS).Format("2006-01-02"), tOf(p.TS).Format("15:04:05"), p.ID, p.Name, typeLabel[p.Type], ch, p.DeviceID, p.DeviceName, p.Photo, p.Flags})
 	}
 	write(s4, []string{"วันที่", "เวลา", "รหัส", "ชื่อ", "ประเภท", "ช่องทาง", "รหัสเครื่อง", "อุปกรณ์", "ไฟล์รูป (ในโฟลเดอร์ รูป)", "ตรวจสอบ"},

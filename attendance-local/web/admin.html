@@ -10,6 +10,8 @@
   <div id="app"><div class="spinner"></div></div>
   <script src="/static/qrcode.min.js"></script>
   <script src="/static/common.js"></script>
+  <script src="/static/face/face-api.js"></script>
+  <script src="/static/face.js"></script>
   <script>
   (function () {
     'use strict';
@@ -92,7 +94,7 @@
       return d.getUTCFullYear() + '-' + A.pad(d.getUTCMonth() + 1) + '-' + A.pad(d.getUTCDate());
     }
     function card(e) {
-      var sub = e.kiosk ? 'เครื่องของร้าน' : (e.deviceId || 'ไม่มีรหัสเครื่อง') + (e.deviceName ? ' · ' + e.deviceName : '');
+      var sub = e.kiosk ? (e.deviceName || 'เครื่องของร้าน') : (e.deviceId || 'ไม่มีรหัสเครื่อง') + (e.deviceName ? ' · ' + e.deviceName : '');
       return '<div class="pcard' + (e.flags ? ' flag' : '') + '">' +
         (e.photo ? '<a class="ph" href="' + esc(e.photo) + '" target="_blank" style="background-image:url(' + esc(e.photo) + ')"></a>'
                  : '<div class="ph">ไม่มีรูป</div>') +
@@ -130,8 +132,13 @@
     }
 
     // ───── พนักงาน ─────
+    var faceCounts = {}, savedIds = [];
     function empTab() {
-      A.api('/api/admin/employees').then(function (r) { drawEmps(r.employees, ''); }).catch(fail);
+      A.api('/api/admin/employees').then(function (r) {
+        faceCounts = r.faces || {};
+        savedIds = r.employees.map(function (e) { return e.id; });
+        drawEmps(r.employees, '');
+      }).catch(fail);
     }
     function randomPin(used) {
       for (var i = 0; i < 100; i++) {
@@ -143,14 +150,17 @@
     function drawEmps(list, msg, ok) {
       $('#body').innerHTML =
         '<p class="muted small" style="margin-top:0">ใส่ชื่อพนักงาน + PIN (ตัวเลข 4–8 หลัก ให้พนักงานจำไว้คนละรหัส) · เวลาเริ่มงานใช้คิดมาสาย · ค่าแรง/วันใช้คิดเงินเดือน · เอาติ๊ก "ทำงานอยู่" ออกเมื่อพนักงานลาออก (ประวัติยังอยู่)</p>' +
-        '<div class="tablewrap"><table class="edit"><thead><tr><th>รหัส</th><th>ชื่อ</th><th>PIN</th><th>เวลาเริ่มงาน</th><th>ค่าแรง/วัน (บาท)</th><th>ทำงานอยู่</th></tr></thead><tbody>' +
+        '<div class="tablewrap"><table class="edit"><thead><tr><th>รหัส</th><th>ชื่อ</th><th>PIN</th><th>เวลาเริ่มงาน</th><th>ค่าแรง/วัน (บาท)</th><th>ทำงานอยู่</th><th>สแกนหน้า</th></tr></thead><tbody>' +
         list.map(function (e, i) {
           return '<tr data-i="' + i + '"><td><input name="id" value="' + esc(e.id) + '" style="max-width:90px"></td>' +
             '<td><input name="name" value="' + esc(e.name) + '"></td>' +
             '<td><input name="pin" value="' + esc(e.pin) + '" inputmode="numeric" style="max-width:110px"></td>' +
             '<td><input name="start" value="' + esc(e.start) + '" placeholder="16:00" style="max-width:100px"></td>' +
             '<td><input name="rate" value="' + (e.rate || '') + '" inputmode="decimal" placeholder="450" style="max-width:110px"></td>' +
-            '<td><input type="checkbox" name="active"' + (e.active ? ' checked' : '') + '></td></tr>';
+            '<td><input type="checkbox" name="active"' + (e.active ? ' checked' : '') + '></td>' +
+            '<td style="white-space:nowrap">' + (faceCounts[e.id]
+              ? '<span class="tag">✓ ' + faceCounts[e.id] + ' ภาพ</span> <button class="btn small" type="button" data-face="' + i + '">ถ่ายใหม่</button> <button class="btn small" type="button" data-unface="' + i + '">ลบ</button>'
+              : '<button class="btn small" type="button" data-face="' + i + '">📷 ลงทะเบียนหน้า</button>') + '</td></tr>';
         }).join('') +
         '</tbody></table></div>' +
         '<div class="rowbtns"><button class="btn small" data-add>＋ เพิ่มพนักงาน</button><button class="btn small green" data-save>💾 บันทึก</button></div>' +
@@ -171,12 +181,137 @@
         var rows = $$('tbody tr');
         $('[name=name]', rows[rows.length - 1]).focus();
       };
+      A.$$('[data-face]').forEach(function (b) {
+        b.onclick = function () {
+          var cur = read(), e = cur[Number(b.getAttribute('data-face'))];
+          if (savedIds.indexOf(e.id) < 0 || !e.name) return alert('กด "บันทึก" รายชื่อก่อน แล้วค่อยลงทะเบียนหน้า');
+          enrollFace(e, function () { empTab(); });
+        };
+      });
+      A.$$('[data-unface]').forEach(function (b) {
+        b.onclick = function () {
+          var e = read()[Number(b.getAttribute('data-unface'))];
+          if (!confirm('ลบข้อมูลใบหน้าของ ' + e.name + '?')) return;
+          A.api('/api/admin/face/delete', { empId: e.id }).then(empTab).catch(fail);
+        };
+      });
       $('[data-save]').onclick = function () {
         var cur = read();
         A.api('/api/admin/employees', { employees: cur }).then(function (r) {
+          faceCounts = r.faces || {};
+          savedIds = r.employees.map(function (e) { return e.id; });
           drawEmps(r.employees, 'บันทึกแล้ว ✅ (' + r.employees.filter(function (e) { return e.active; }).length + ' คนที่ทำงานอยู่) — ไปที่แท็บ "ตั้งค่า & QR" เพื่อพิมพ์ QR', true);
         }).catch(function (e) { if (e.code === 'ADMIN') return login(e.message); drawEmps(cur, e.message); });
       };
+    }
+
+    // ───── ลงทะเบียนใบหน้า ─────
+    function enrollFace(emp, done) {
+      var NEED = 5, got = [], stream = null, stopped = false;
+      var live = A.canWebcam();
+      var box = document.createElement('div');
+      box.className = 'cam';
+      box.innerHTML = '<div class="box enroll">' +
+        '<h2>ลงทะเบียนใบหน้า: ' + esc(emp.name) + '</h2>' +
+        '<label class="check" style="color:var(--ink)"><input type="checkbox" data-consent> ' + esc(emp.name) + ' ยินยอมให้ร้านเก็บข้อมูลใบหน้าเพื่อใช้ลงเวลาเท่านั้น</label>' +
+        '<p class="small muted" style="margin:6px 0 0">ข้อมูลใบหน้าเป็นข้อมูลอ่อนไหวตาม PDPA ควรให้พนักงานเซ็นยินยอมเป็นลายลักษณ์อักษร · ระบบเก็บเป็นตัวเลขในคอมเครื่องนี้เท่านั้น ไม่ส่งออกนอกร้าน · คนที่ไม่ยินยอมใช้ PIN/QR แทนได้</p>' +
+        (live ? '<div class="live"><video autoplay muted playsinline></video><canvas></canvas><div class="live-status" data-st>ติ๊กยินยอมก่อน แล้วให้พนักงานมองกล้อง</div></div>'
+              : '<div class="banner warn" style="margin-top:12px">ใช้กล้องได้เฉพาะที่คอมเครื่องแม่ (หน้านี้เปิดจากเครื่องอื่น) — เลือกรูปถ่ายหน้าตรงจากไฟล์แทนได้</div>') +
+        '<div class="prog" data-prog>เก็บแล้ว 0 / ' + NEED + ' ภาพ</div>' +
+        '<p class="small muted" style="margin:4px 0 0">ให้พนักงานยืนห่างกล้องประมาณ 1 ช่วงแขน หันหน้าตรง แล้วค่อย ๆ ขยับหน้าซ้าย-ขวาเล็กน้อย ระบบจะเก็บภาพเอง</p>' +
+        '<p class="err" data-err></p>' +
+        '<div class="row"><button class="btn" data-cancel>ยกเลิก</button><button class="btn" data-file>เลือกรูปจากไฟล์</button><button class="btn green" data-ok disabled>💾 บันทึก</button></div>' +
+        '<input type="file" accept="image/*" multiple class="hidden" data-input></div>';
+      document.body.appendChild(box);
+      var consent = $('[data-consent]', box), prog = $('[data-prog]', box), err = $('[data-err]', box), okBtn = $('[data-ok]', box);
+      var video = $('video', box), canvas = $('canvas', box), st = $('[data-st]', box);
+
+      function update() {
+        prog.textContent = 'เก็บแล้ว ' + got.length + ' / ' + NEED + ' ภาพ';
+        okBtn.disabled = !(got.length >= (stream ? 3 : 1) && consent.checked); // ถ่ายจากกล้อง 3 ภาพขึ้นไป / รูปจากไฟล์ 1 รูปก็ได้
+      }
+      function addDesc(d, dedupe) {
+        if (dedupe) for (var i = 0; i < got.length; i++) if (Face.dist(got[i], d) < 0.08) return false; // กล้อง: ข้ามภาพที่แทบไม่ต่าง
+        got.push(d);
+        update();
+        return true;
+      }
+      function close() {
+        stopped = true;
+        if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+        box.remove();
+      }
+      consent.onchange = update;
+      $('[data-cancel]', box).onclick = close;
+
+      $('[data-file]', box).onclick = function () { $('[data-input]', box).click(); };
+      $('[data-input]', box).onchange = function (ev) {
+        var files = Array.prototype.slice.call(ev.target.files || []), bad = [];
+        err.textContent = 'กำลังอ่านรูป…';
+        Face.init().then(function () {
+          return files.reduce(function (p, f) {
+            return p.then(function () {
+              return new Promise(function (res) {
+                var img = new Image(), u = URL.createObjectURL(f);
+                img.onload = function () {
+                  Face.detectPhoto(img).then(function (r) {
+                    URL.revokeObjectURL(u);
+                    if (r && got.length < 20) addDesc(r.descriptor, false); else if (!r) bad.push(f.name);
+                    res();
+                  }, function () { res(); });
+                };
+                img.onerror = function () { res(); };
+                img.src = u;
+              });
+            });
+          }, Promise.resolve());
+        }).then(function () { err.textContent = bad.length ? 'ไม่เจอใบหน้าในรูป: ' + bad.join(', ') + ' (ใช้รูปหน้าตรง ชัด ๆ)' : ''; });
+      };
+
+      okBtn.onclick = function () {
+        okBtn.disabled = true;
+        A.api('/api/admin/faces').then(function (r) {
+          var clash = null;
+          r.faces.forEach(function (p) {
+            if (p.empId === emp.id) return;
+            p.descriptors.forEach(function (d) {
+              got.forEach(function (g2) { if (Face.dist(d, g2) < 0.42 && !clash) clash = p.name; });
+            });
+          });
+          if (clash && !confirm('ใบหน้านี้คล้ายกับ ' + clash + ' มาก — แน่ใจว่าลงทะเบียนถูกคน?')) { okBtn.disabled = false; return; }
+          return A.api('/api/admin/face', { empId: emp.id, descriptors: got, consent: consent.checked }).then(function () { close(); done(); });
+        }).catch(function (e) { err.textContent = e.message; okBtn.disabled = false; });
+      };
+
+      if (!live) return;
+      st.textContent = 'กำลังโหลดระบบจำหน้า…';
+      Face.init().then(function () {
+        return navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 960 }, facingMode: 'user' }, audio: false });
+      }).then(function (s2) {
+        stream = s2;
+        video.srcObject = s2;
+        update();
+        (function loop() {
+          if (stopped) return;
+          if (!video.videoWidth || !consent.checked || got.length >= NEED) {
+            st.textContent = !consent.checked ? 'ติ๊กยินยอมก่อน แล้วให้พนักงานมองกล้อง' : got.length >= NEED ? 'ครบแล้ว ✓ กดบันทึก' : 'กำลังเปิดกล้อง…';
+            return setTimeout(loop, 400);
+          }
+          Face.detect(video, 416).then(function (f) {
+            canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+            var ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            if (!f) { st.textContent = 'ไม่เห็นใบหน้า — มองกล้อง'; return; }
+            ctx.lineWidth = 4; ctx.strokeStyle = f.big ? '#3ddc97' : '#ffffff';
+            ctx.strokeRect(f.box.x, f.box.y, f.box.width, f.box.height);
+            if (f.count > 1) { st.textContent = 'ให้มีคนเดียวในกล้อง'; return; }
+            if (!f.big) { st.textContent = 'เข้ามาใกล้กล้องอีกนิด'; return; }
+            st.textContent = addDesc(f.descriptor, true) ? 'เก็บภาพแล้ว ✓ ขยับหน้าเล็กน้อย' : 'ขยับหน้าซ้าย-ขวาเล็กน้อย';
+          }).catch(function () {}).then(function () { setTimeout(loop, 600); });
+        })();
+      }).catch(function (e) {
+        st.textContent = 'เปิดกล้องไม่ได้ (' + (e && e.name || e) + ') — เลือกรูปจากไฟล์แทนได้';
+      });
     }
 
     // ───── สรุปเงินเดือน ─────
@@ -229,6 +364,9 @@
             '<label class="check"><input type="checkbox" name="kioskPhoto"' + (s.kioskPhoto ? ' checked' : '') + '> โชว์รูปเซลฟี่บนหน้าจอร้าน 5 วินาที</label>' +
             '<label class="field">กันกดซ้ำ (นาที)<input name="minGapMinutes" inputmode="numeric" value="' + s.minGapMinutes + '"></label>' +
             '<label class="field">ลบรูปเซลฟี่ที่เก่ากว่า (วัน, 0 = เก็บตลอด)<input name="photoKeepDays" inputmode="numeric" value="' + s.photoKeepDays + '"></label>' +
+            '<label class="check"><input type="checkbox" name="faceMode"' + (s.faceMode ? ' checked' : '') + '> เปิด "สแกนหน้า" ที่หน้าจอร้าน (ต้องมีกล้องที่คอม และลงทะเบียนหน้าพนักงานแล้ว)</label>' +
+            '<label class="field">สแกนหน้าลงเวลาออกได้หลังเข้างานกี่ชั่วโมง (กันเดินผ่านกล้องระหว่างกะ)<input name="faceMinShiftHours" inputmode="numeric" value="' + s.faceMinShiftHours + '"></label>' +
+            '<label class="field">หลังออกงาน เดินผ่านกล้องซ้ำไม่นับเข้างานใหม่ภายในกี่นาที<input name="faceCooldownMinutes" inputmode="numeric" value="' + s.faceCooldownMinutes + '"></label>' +
             '<label class="field">เปลี่ยนรหัสเจ้าของร้าน (เว้นว่างถ้าไม่เปลี่ยน)<input class="pin" name="newPin" type="password" inputmode="numeric"></label>' +
             '<p class="okmsg">' + esc(msg || '') + '</p><p class="err"></p>' +
             '<button class="btn primary">💾 บันทึกการตั้งค่า</button></form>' +
@@ -245,7 +383,8 @@
           ev.preventDefault();
           A.api('/api/admin/settings', {
             shopName: f.shopName.value, requirePhoto: f.requirePhoto.checked, kioskPhoto: f.kioskPhoto.checked,
-            minGapMinutes: Number(f.minGapMinutes.value) || 0, photoKeepDays: Number(f.photoKeepDays.value) || 0, newPin: f.newPin.value.trim()
+            minGapMinutes: Number(f.minGapMinutes.value) || 0, photoKeepDays: Number(f.photoKeepDays.value) || 0, newPin: f.newPin.value.trim(),
+            faceMode: f.faceMode.checked, faceMinShiftHours: Number(f.faceMinShiftHours.value) || 4, faceCooldownMinutes: Number(f.faceCooldownMinutes.value) || 30
           }).then(function () { shopName = f.shopName.value.trim() || shopName; setTab('บันทึกแล้ว ✅'); })
             .catch(function (e) { $('.err', f).textContent = e.message; });
         };

@@ -10,6 +10,8 @@
   <div id="app"><div class="spinner"></div></div>
   <script src="/static/qrcode.min.js"></script>
   <script src="/static/common.js"></script>
+  <script src="/static/face/face-api.js"></script>
+  <script src="/static/face.js"></script>
   <script>
   (function () {
     'use strict';
@@ -19,7 +21,8 @@
       A.api('/api/admin/status').then(function (s) {
         if (s.needsSetup) {
           app.innerHTML = A.header(s.shopName) + '<main class="phone">' +
-            A.notice('🔑', 'ยังไม่ได้ตั้งรหัสเจ้าของร้าน', 'เปิดหน้าเจ้าของร้านที่คอมเครื่องแม่ (http://localhost:8080/admin) เพื่อตั้งรหัสและเพิ่มพนักงานก่อน') + '</main>';
+            A.notice('🔑', 'ยังไม่ได้ตั้งรหัสเจ้าของร้าน', 'เปิดหน้าเจ้าของร้านที่คอมเครื่องแม่เพื่อตั้งรหัสและเพิ่มพนักงานก่อน') +
+            '<div class="foot"><a href="/admin">ไปหน้าเจ้าของร้าน</a></div></main>';
           return;
         }
         if (!s.loggedIn) return gate(s.shopName);
@@ -46,8 +49,8 @@
     }
 
     function run() {
-      Promise.all([A.api('/api/admin/board'), A.api('/api/admin/settings')]).then(function (res) {
-        render(res[0], res[1]);
+      Promise.all([A.api('/api/admin/board'), A.api('/api/admin/settings'), A.api('/api/admin/faces')]).then(function (res) {
+        render(res[0], res[1], res[2]);
       }).catch(function (e) {
         if (e.code === 'ADMIN') return gate('', e.message);
         app.innerHTML = A.header('') + '<main class="phone">' + A.notice('⚠️', 'โหลดไม่ได้', e.message, true) + '</main>';
@@ -55,31 +58,47 @@
       });
     }
 
-    function render(board, set) {
+    function render(board, set, faces) {
       var url = set.addresses[0] || '';
+      var faceOn = faces.faceMode && faces.faces.length > 0 && A.canWebcam() && !!window.faceapi;
       document.title = 'หน้าจอลงเวลา · ' + board.shopName;
+
+      var qrBig =
+        '<section class="card qr-card">' +
+          '<h2>สแกนเพื่อลงเวลา</h2>' +
+          '<p class="muted" style="margin:0">ต่อ <b>Wi-Fi ร้าน</b> แล้วเปิด<b>กล้องมือถือ</b>สแกน QR นี้</p>' +
+          '<div class="qr-wrap"><div class="qr-box" id="qr"></div></div>' +
+          (url ? '<div class="url muted small">' + esc(url) + '</div>'
+               : '<div class="err">คอมเครื่องนี้ยังไม่ได้ต่อ Wi-Fi/สายแลน — มือถือพนักงานจะเข้าไม่ได้</div>') +
+          '<div class="steps"><span>① ต่อ Wi-Fi ร้าน</span><span>② สแกน</span><span>③ ชื่อ + PIN</span><span>④ เซลฟี่ + กดเข้า/ออก</span></div>' +
+          '<p class="small muted" style="margin:10px 0 0"><span class="offline" data-offline></span></p>' +
+        '</section>';
+      var camBig =
+        '<section class="card cam-card">' +
+          '<h2>มองกล้องเพื่อลงเวลา</h2>' +
+          '<p class="muted" style="margin:0;text-align:center">เดินเข้ามาใกล้ ๆ หันหน้าตรงกล้อง ระบบจะจำหน้าแล้วลงเวลาเข้า/ออกให้เอง</p>' +
+          '<div class="live"><video autoplay muted playsinline></video><canvas></canvas><div class="live-status" data-fstatus>กำลังเปิดกล้อง…</div></div>' +
+          '<p class="small muted" style="margin:0;text-align:center"><span class="offline" data-offline></span></p>' +
+        '</section>';
+      var qrMini = url
+        ? '<div class="card qr-mini"><div class="qr-small" id="qr"></div><div><b>หรือสแกน QR ด้วยมือถือ</b><div class="small muted">ต่อ Wi-Fi ร้านก่อน</div></div></div>'
+        : '';
+
       app.innerHTML = A.header(board.shopName) +
-        '<main class="kiosk">' +
-          '<section class="card qr-card">' +
-            '<h2>สแกนเพื่อลงเวลา</h2>' +
-            '<p class="muted" style="margin:0">ต่อ <b>Wi-Fi ร้าน</b> แล้วเปิด<b>กล้องมือถือ</b>สแกน QR นี้</p>' +
-            '<div class="qr-wrap"><div class="qr-box" id="qr"></div></div>' +
-            (url ? '<div class="url muted small">' + esc(url) + '</div>'
-                 : '<div class="err">คอมเครื่องนี้ยังไม่ได้ต่อ Wi-Fi/สายแลน — มือถือพนักงานจะเข้าไม่ได้</div>') +
-            '<div class="steps"><span>① ต่อ Wi-Fi ร้าน</span><span>② สแกน</span><span>③ ชื่อ + PIN</span><span>④ เซลฟี่ + กดเข้า/ออก</span></div>' +
-            '<p class="small muted" style="margin:10px 0 0"><span class="offline" data-offline></span></p>' +
-          '</section>' +
+        '<main class="kiosk">' + (faceOn ? camBig : qrBig) +
           '<aside class="side">' +
             '<div class="card"><div class="stat"><h3 style="margin:0">อยู่ในร้านตอนนี้</h3><b data-count>0</b></div><div class="chips" data-inside></div></div>' +
-            '<button class="btn nophone" data-nophone>ไม่มีมือถือ? ลงเวลาที่เครื่องนี้</button>' +
+            (faceOn ? qrMini : '') +
+            '<button class="btn nophone" data-nophone>' + (faceOn ? 'จำหน้าไม่ได้? ลงเวลาด้วย PIN' : 'ไม่มีมือถือ? ลงเวลาที่เครื่องนี้') + '</button>' +
             '<div class="card"><h3>ลงเวลาล่าสุด</h3><ul class="recent" data-recent></ul></div>' +
           '</aside>' +
         '</main>' +
         '<div class="foot"><a href="/admin">หน้าเจ้าของร้าน</a></div>' +
         '<div class="flash hidden" data-flash><div class="pic" data-flashpic></div><div class="cap"><b data-flashname></b><span data-flashlabel></span></div></div>' +
+        '<div class="facebanner hidden" data-fb></div>' +
         '<div class="overlay hidden" data-overlay><div class="sheet"><button class="close" data-close aria-label="ปิด">×</button><div data-flow></div></div></div>';
       A.tickClock();
-      if (url) A.qr($('#qr'), url);
+      if (url && $('#qr')) A.qr($('#qr'), url, faceOn ? 256 : 512);
 
       var employees = board.employees, kioskPhoto = board.kioskPhoto;
       function renderBoard(b) {
@@ -137,8 +156,9 @@
         }).catch(function () { feedBusy = false; });
       }, 4000);
 
-      // คนไม่มีมือถือ
+      // ลงเวลาด้วย PIN ที่เครื่องนี้
       var overlay = $('[data-overlay]'), flowRoot = $('[data-flow]'), idleTimer = null, closeTimer = null;
+      function overlayOpen() { return !overlay.classList.contains('hidden'); }
       function closeOverlay() { overlay.classList.add('hidden'); flowRoot.innerHTML = ''; clearTimeout(idleTimer); clearTimeout(closeTimer); }
       function bumpIdle() { clearTimeout(idleTimer); idleTimer = setTimeout(closeOverlay, 90000); }
       overlay.addEventListener('input', bumpIdle);
@@ -148,7 +168,7 @@
         overlay.classList.remove('hidden');
         bumpIdle();
         A.createFlow(flowRoot, {
-          remember: false, photo: 'optional', webcam: true,
+          remember: false, photo: 'optional', webcam: !faceOn,
           onDone: function () { refresh(); closeTimer = setTimeout(closeOverlay, 4000); },
           adapter: {
             employees: function () { return Promise.resolve({ employees: employees }); },
@@ -158,6 +178,102 @@
         });
       };
       try { if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(function () {}); } catch (e) { /* ignore */ }
+
+      if (faceOn) startFace(faces.faces, refresh, overlayOpen);
+    }
+
+    // ───── สแกนหน้า ─────
+    function startFace(gallery, refresh, overlayOpen) {
+      var video = $('.live video'), canvas = $('.live canvas'), statusEl = $('[data-fstatus]'), fb = $('[data-fb]');
+      var streak = { id: null, n: 0 }, cool = {}, busy = false, fbTimer = null;
+
+      function status(text, kind) { statusEl.textContent = text; statusEl.className = 'live-status' + (kind ? ' ' + kind : ''); }
+
+      function banner(html, cls, ms) {
+        clearTimeout(fbTimer);
+        fb.className = 'facebanner ' + cls;
+        fb.innerHTML = html;
+        fbTimer = setTimeout(function () { fb.className = 'facebanner hidden'; }, ms);
+      }
+
+      function draw(f) {
+        var w = video.videoWidth, h = video.videoHeight;
+        canvas.width = w; canvas.height = h;
+        var ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, w, h);
+        if (!f) return;
+        ctx.lineWidth = Math.max(3, w / 200);
+        ctx.strokeStyle = f.color || '#ffffff';
+        ctx.strokeRect(f.box.x, f.box.y, f.box.width, f.box.height);
+      }
+
+      function punch(m, snap) {
+        busy = true;
+        status('กำลังลงเวลา… ' + m.name, 'ok');
+        A.api('/api/punch', { kiosk: true, face: true, id: m.empId, distance: m.distance, photo: snap.full, thumb: snap.thumb }).then(function (r) {
+          if (r.skipped) {
+            cool[m.empId] = Date.now() + 60000;
+            A.beep(false);
+            banner('<div class="pic" style="background-image:url(' + snap.thumb + ')"></div><h2>' + esc(r.name) + '</h2>' +
+              '<div class="what">' + esc(r.reason) + '</div><p class="small muted">ถ้าจะลงเวลาออกก่อนกำหนด ใช้ปุ่ม "ลงเวลาด้วย PIN"</p><div class="sp"></div>', 'SKIP', 4000);
+            return;
+          }
+          cool[m.empId] = Date.now() + 120000;
+          A.beep(true);
+          banner('<div class="pic" style="background-image:url(' + snap.thumb + ')"></div><h2>' + esc(r.name) + '</h2>' +
+            '<div class="what">✓ ' + esc(r.label) + ' ' + esc(r.time.slice(0, 5)) + '</div>' +
+            '<button class="btn undo" data-undo>ไม่ใช่ฉัน / ยกเลิก</button>', r.type, 8000);
+          $('[data-undo]', fb).onclick = function () {
+            A.api('/api/admin/undo', { ts: r.ts, id: r.id }).then(function () {
+              banner('<div class="sp"></div><h2>ยกเลิกแล้ว</h2><p class="muted">ลองมองกล้องใหม่ หรือใช้ปุ่ม "ลงเวลาด้วย PIN"</p><div class="sp"></div>', 'SKIP', 3500);
+              cool[m.empId] = Date.now() + 30000;
+              refresh();
+            }).catch(function (e) { alert(e.message); });
+          };
+          refresh();
+        }).catch(function (e) {
+          status(e.message, 'warn');
+        }).then(function () {
+          streak = { id: null, n: 0 };
+          setTimeout(function () { busy = false; }, 2500); // พักให้คนเดินพ้นกล้อง
+        });
+      }
+
+      function loop() {
+        if (busy || overlayOpen() || document.visibilityState === 'hidden' || !video.videoWidth) return setTimeout(loop, 400);
+        Face.detect(video, 416).then(function (f) {
+          if (!f) {
+            streak = { id: null, n: 0 };
+            draw(null);
+            if (!busy) status('มองกล้องเพื่อลงเวลา');
+            return;
+          }
+          if (!f.big) { f.color = '#ffffff'; draw(f); status('เดินเข้ามาใกล้กล้องอีกนิด'); return; }
+          var m = Face.match(f.descriptor, gallery);
+          if (!m || !m.known) {
+            f.color = '#ff6b5b'; draw(f);
+            streak = { id: null, n: 0 };
+            status('ไม่รู้จักใบหน้านี้ — ใช้ปุ่ม "ลงเวลาด้วย PIN"', 'warn');
+            return;
+          }
+          f.color = '#3ddc97'; draw(f);
+          if ((cool[m.empId] || 0) > Date.now()) { status(m.name + ' — ลงเวลาไปแล้ว ✓', 'ok'); return; }
+          streak = streak.id === m.empId ? { id: m.empId, n: streak.n + 1 } : { id: m.empId, n: 1 };
+          if (streak.n >= 2) punch(m, A.snap(video));
+          else status('กำลังตรวจสอบ… ' + m.name, 'ok');
+        }).catch(function () { /* เฟรมเสีย ข้ามไป */ }).then(function () { setTimeout(loop, 350); });
+      }
+
+      status('กำลังโหลดระบบจำหน้า…');
+      Face.init().then(function () {
+        return navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 960 }, facingMode: 'user' }, audio: false });
+      }).then(function (stream) {
+        video.srcObject = stream;
+        status('มองกล้องเพื่อลงเวลา');
+        loop();
+      }).catch(function (e) {
+        status('เปิดกล้องไม่ได้ — เช็กว่าคอมมีกล้องและอนุญาตให้ใช้กล้องแล้ว (' + (e && e.name || e) + ')', 'warn');
+      });
     }
 
     boot();
