@@ -41,6 +41,13 @@ function config() {
     vatPercent: c.vatPercent == null ? 7 : Math.max(0, Number(c.vatPercent) || 0),
     // ร้านเปิดเลยเที่ยงคืน: ยอดก่อนกี่โมงเช้า นับเป็นของ "วันก่อนหน้า"
     dayStartHour: Math.max(0, Math.min(12, c.dayStartHour == null ? 6 : Number(c.dayStartHour) || 0)),
+    // หัว/ท้ายใบเสร็จ (เครื่องพิมพ์ความร้อน 80 มม.)
+    receipt: {
+      title: (c.receipt && c.receipt.title) || "ใบเสร็จรับเงิน",
+      lines: (c.receipt && Array.isArray(c.receipt.lines) ? c.receipt.lines : []).map(String),
+      taxId: String((c.receipt && c.receipt.taxId) || ""),
+      footer: String((c.receipt && c.receipt.footer) || ""),
+    },
     staffPin: String(process.env.STAFF_PIN || c.staffPin || "1234"),
     publicUrl: (process.env.PUBLIC_URL || c.publicUrl || "").replace(/\/+$/, ""),
   };
@@ -70,7 +77,7 @@ function tableOk(table, key) {
 
 // ---------- ข้อมูลออร์เดอร์ (เก็บลงไฟล์ data/state.json) ----------
 const state = Object.assign(
-  { nextNo: 1, orders: [], calls: {}, soldOut: [], openTables: {}, moved: {} },
+  { nextNo: 1, nextReceipt: 1, orders: [], calls: {}, soldOut: [], openTables: {}, moved: {} },
   readJson(STATE_FILE, {})
 );
 let saveTimer = null;
@@ -112,6 +119,18 @@ for (const f of fs.readdirSync(SALES_DIR).filter((f) => /^\d{4}-\d{2}\.jsonl$/.t
     try { sales.push(JSON.parse(line)); } catch { console.warn("ข้ามบรรทัดเสียใน", f); }
   }
 }
+// รวมรายการซ้ำ (เมนูเดียวกัน ราคาเดียวกัน) สำหรับพิมพ์ใบเสร็จ
+function aggItems(lines) {
+  const m = new Map();
+  for (const l of lines) {
+    const k = l.id + "@" + l.price;
+    const x = m.get(k) || { name: l.name, price: l.price, qty: 0 };
+    x.qty += l.qty; m.set(k, x);
+  }
+  return [...m.values()].map((x) => ({ ...x, amount: money(x.price * x.qty) }));
+}
+const receiptOf = (s) => ({ no: s.no || null, table: s.table, closedAt: s.closedAt, items: aggItems(s.items), subtotal: s.subtotal, vatPercent: s.vatPercent, vat: s.vat, total: s.total });
+
 function recordSale(rec) {
   sales.push(rec);
   fs.appendFileSync(path.join(SALES_DIR, rec.day.slice(0, 7) + ".jsonl"), JSON.stringify(rec) + "\n");
@@ -273,7 +292,7 @@ app.get("/api/staff/state", staffOnly, (req, res) => {
       call: state.calls[t] || null,
     });
   }
-  res.json({ shopName: c.shopName, requireOpenTable: c.requireOpenTable, lateMinutes: c.lateMinutes, vatPercent: c.vatPercent, now: Date.now(), orders: openOrders(), tables, soldOut: state.soldOut, today: today() });
+  res.json({ shopName: c.shopName, requireOpenTable: c.requireOpenTable, lateMinutes: c.lateMinutes, vatPercent: c.vatPercent, receipt: c.receipt, now: Date.now(), orders: openOrders(), tables, soldOut: state.soldOut, today: today() });
 });
 
 app.post("/api/staff/order/:id/status", staffOnly, (req, res) => {
@@ -359,9 +378,14 @@ app.post("/api/staff/table/:t/close", staffOnly, (req, res) => {
     o.billedAt = now;
   }
   const live = list.filter((o) => o.status !== "cancelled");
+  let sale = null;
   if (live.length) {
-    recordSale({
+    // เลขที่ใบเสร็จรันต่อเนื่อง ไม่ซ้ำ
+    const maxNo = sales.reduce((m, s) => Math.max(m, s.no || 0), 0);
+    state.nextReceipt = Math.max(state.nextReceipt || 1, maxNo + 1);
+    sale = {
       id: crypto.randomUUID(),
+      no: state.nextReceipt++,
       day: businessDay(now),
       closedAt: now,
       table: t,
@@ -369,7 +393,8 @@ app.post("/api/staff/table/:t/close", staffOnly, (req, res) => {
       orders: live.map((o) => o.no),
       // แยกตามออร์เดอร์ เก็บเวลาที่สั่งไว้ด้วย (ใช้ดูช่วงเวลาขายดี)
       items: live.flatMap((o) => o.items.map((l) => ({ id: l.id, name: l.name, price: l.price, qty: l.qty, at: o.createdAt }))),
-    });
+    };
+    recordSale(sale);
   }
   delete state.calls[t];
   delete state.openTables[t];
@@ -378,7 +403,13 @@ app.post("/api/staff/table/:t/close", staffOnly, (req, res) => {
   state.orders = state.orders.filter((o) => !o.billed || o.billedAt > cutoff);
   save();
   broadcast(t);
-  res.json({ ok: true, ...bill, total: bill.total });
+  res.json({ ok: true, ...bill, total: bill.total, receipt: sale ? receiptOf(sale) : null });
+});
+
+// ใบเสร็จของวันนี้ (ใช้พิมพ์ซ้ำ)
+app.get("/api/staff/receipts", staffOnly, (req, res) => {
+  const d = businessDay(Date.now());
+  res.json({ receipts: sales.filter((s) => s.day === d).slice(-100).reverse().map(receiptOf) });
 });
 
 // ---------- รายงานยอดขาย ----------

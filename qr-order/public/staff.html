@@ -85,6 +85,10 @@
   .move-bar .acts { display: flex; gap: 6px; flex-wrap: wrap; }
   .move-bar .btn { min-height: 42px; }
   .tile.open-t { border-color: var(--good); }
+  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .set-row small { display: block; color: var(--muted); }
+  .rc-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .rc-row .btn { min-height: 38px; padding: 6px 12px; }
   .open-big { width: 100%; font-size: 20px; min-height: 60px; margin-top: 6px; }
 
   .menu-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--card); border-radius: 12px; padding: 10px 14px; margin-bottom: 8px; }
@@ -106,6 +110,7 @@
 <div id="app"></div>
 <div class="toast" id="toast"></div>
 <div class="sheet-bg" id="tableSheet"><div class="sheet" role="dialog" aria-modal="true" id="tableBody"></div></div>
+<div class="sheet-bg" id="printSheet"><div class="sheet" role="dialog" aria-modal="true" aria-label="เครื่องพิมพ์ใบเสร็จ" id="printBody"></div></div>
 
 <script>
 const baht = (n) => "฿" + (Number.isInteger(Number(n)) ? Number(n).toLocaleString("th-TH") : Number(n).toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
@@ -203,6 +208,10 @@ async function load() {
   const newIds = s.orders.filter((o) => o.status === "new").map((o) => o.id);
   const calls = s.tables.filter((t) => t.call).map((t) => t.table + t.call.type + t.call.at);
   if (knownIds && (newIds.some((id) => !knownIds.orders.has(id)) || calls.some((c) => !knownIds.calls.has(c)))) beep();
+  if (knownIds && printPref("kitchenAuto", false)) {
+    const fresh = s.orders.filter((o) => o.status === "new" && !knownIds.orders.has(o.id) && !printedKitchen.has(o.id));
+    if (fresh.length) { fresh.forEach((o) => printedKitchen.add(o.id)); printHTML(fresh.map(kitchenHTML).join('<div class="cut"></div>'), true); }
+  }
   knownIds = { orders: new Set(newIds), calls: new Set(calls) };
   clockOffset = s.now - Date.now();
   S = s; MENU = m;
@@ -222,6 +231,7 @@ function orderCard(o) {
     cooking: `<button class="btn btn-good" data-st="served" data-id="${o.id}">เสิร์ฟแล้ว</button><button class="btn btn-ghost btn-danger" data-st="cancelled" data-id="${o.id}">ยกเลิก</button>`,
     served: `<button class="btn btn-ghost" data-st="cooking" data-id="${o.id}">↩ ย้อนกลับ</button>`,
   }[o.status] || "";
+  const printBtn = o.status === "cancelled" ? "" : `<button class="btn btn-ghost" data-printk="${o.id}" aria-label="พิมพ์ใบสั่งครัว ออร์เดอร์ ${o.no}" title="พิมพ์ใบสั่งครัว">🖨</button>`;
   const waited = mins(o.createdAt);
   const isLate = o.status !== "served" && o.status !== "cancelled" && waited >= (S.lateMinutes || 20);
   const doneAll = o.items.filter((l) => l.done).map((l) => l.doneAt || 0);
@@ -234,7 +244,7 @@ function orderCard(o) {
     <div class="when">🕒 ${when}</div>
     <ul>${o.items.map((l, i) => `<li class="${l.done ? "done" : ""}">${canTick ? `<button class="tick${l.done ? " on" : ""}" data-oid="${o.id}" data-item="${i}" data-done="${l.done ? "0" : "1"}" aria-pressed="${!!l.done}" aria-label="${l.done ? "ยกเลิกติ๊ก" : "ติ๊กว่าได้แล้ว"} ${esc(l.name)}">✓</button>` : ""}<span class="q">${l.qty}×</span><span class="nm">${esc(l.name)}</span>${isLate && !l.done ? `<span class="late-tag">⏰ ${waited} นาที</span>` : ""}</li>`).join("")}</ul>
     ${o.note ? `<div class="note">📝 ${esc(o.note)}</div>` : ""}
-    <div class="acts">${acts}</div></div>`;
+    <div class="acts">${acts}${printBtn}</div></div>`;
 }
 
 function render() {
@@ -287,6 +297,7 @@ function render() {
     <header class="top">
       <div class="brand">${MENU.logo ? `<img src="${esc(MENU.logo)}" alt="">` : ""}<div><h1>${esc(S.shopName)}</h1><div class="stat">ยอดปิดบิลวันนี้ <b class="price">${baht(S.today.sales)}</b> · ${S.today.bills} บิล</div></div></div>
       <div class="tools">
+        <button class="btn" data-printpanel="1">🖨 ใบเสร็จ / เครื่องพิมพ์</button>
         <button class="btn" id="soundBtn">${sound ? "🔔 เสียงเปิด" : "🔕 เสียงปิด"}</button>
         <a class="btn" href="/report" target="_blank" style="text-decoration:none;color:inherit;display:inline-flex;align-items:center">📊 รายงานยอดขาย</a>
         <a class="btn" href="/qr" target="_blank" style="text-decoration:none;color:inherit;display:inline-flex;align-items:center">พิมพ์ QR โต๊ะ</a>
@@ -336,6 +347,7 @@ function renderTable(n) {
     ${orders.length ? `<details><summary>ดูแยกทีละออร์เดอร์ (${orders.length})</summary>${orders.map((o) => `
       <div style="padding:8px 0;border-bottom:1px solid var(--line)"><div style="display:flex;justify-content:space-between"><b>#${o.no} · ${hhmm(o.createdAt)}</b><span class="badge s-${o.status}">${STATUS[o.status]}</span></div>
       ${o.items.map((l) => `${l.done ? "✓ " : ""}${esc(l.name)} × ${l.qty}`).join(", ")}${o.note ? `<div class="stat">📝 ${esc(o.note)}</div>` : ""}</div>`).join("")}</details>` : ""}
+    ${live.length ? `<button class="btn" style="width:100%;margin-bottom:8px" data-printcheck="${n}">🖨 พิมพ์ใบแจ้งยอด (ให้ลูกค้าดูก่อนจ่าย)</button>` : ""}
     <button class="btn" style="width:100%;margin-bottom:8px" data-movefrom="${n}">↔️ ย้าย / รวมโต๊ะนี้</button>
     <button class="btn btn-good" style="width:100%;font-size:18px" data-closebill="${n}" ${orders.length || (t && (t.call || t.open)) ? "" : "disabled"}>${orders.length ? "รับเงินแล้ว · ปิดบิล / ปิดโต๊ะ" : "ปิดโต๊ะ (ลูกค้ากลับแล้ว)"}</button>`;
   document.getElementById("tableSheet").classList.add("open");
@@ -345,6 +357,15 @@ function closeTableSheet() { openTable = null; document.getElementById("tableShe
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("button"); if (!b) return;
   try {
+    if (b.dataset.printk) { const o = S.orders.find((x) => x.id === b.dataset.printk); if (o) printHTML(kitchenHTML(o), true); return; }
+    if (b.dataset.printcheck) { printHTML(receiptHTML(checkBill(Number(b.dataset.printcheck)), "check")); return; }
+    if (b.dataset.printpanel) return openPrintPanel();
+    if (b.dataset.printre) { const r = printReceipts.find((x) => String(x.no) === b.dataset.printre); if (r) printHTML(receiptHTML(r, "copy")); return; }
+    if (b.dataset.printtest) {
+      printHTML(receiptHTML({ no: 0, table: 0, closedAt: Date.now(), items: [{ name: "ทดสอบเครื่องพิมพ์ (ไม่ใช่ใบเสร็จจริง)", price: 0, qty: 1, amount: 0 }, { name: "ภาษาไทย ก ข ค ง สระ ุ ู ิ ี ่ ้ ๊ ๋", price: 0, qty: 1, amount: 0 }], subtotal: 0, vatPercent: S.vatPercent, vat: 0, total: 0 }, "test"));
+      return;
+    }
+    if (b.dataset.pref) { setPrintPref(b.dataset.pref, !printPref(b.dataset.pref, b.dataset.def === "1")); return openPrintPanel(); }
     if (b.dataset.mv) {
       const m = b.dataset.mv;
       if (m === "start" || m === "restart") moveMode = { from: null, to: null };
@@ -415,11 +436,78 @@ document.addEventListener("click", async (e) => {
       if (!confirm(`ยืนยันปิดโต๊ะ ${n}? รายการทั้งหมดจะถูกเคลียร์ และโต๊ะจะปิด รอเปิดให้ลูกค้าคนใหม่`)) return;
       const r = await api(`/api/staff/table/${n}/close`, {});
       closeTableSheet(); toast(`ปิดบิลโต๊ะ ${n} แล้ว ${baht(r.total)}`);
+      if (r.receipt && printPref("receiptOnClose", true)) printHTML(receiptHTML(r.receipt, "receipt"));
       return load();
     }
   } catch (err) { toast(err.message); b.disabled = false; }
 });
 document.getElementById("tableSheet").addEventListener("click", (e) => { if (e.target.id === "tableSheet") closeTableSheet(); });
+document.getElementById("printSheet").addEventListener("click", (e) => { if (e.target.id === "printSheet" || e.target.closest("[data-closeprint]")) document.getElementById("printSheet").classList.remove("open"); });
+
+// ---------- พิมพ์ใบเสร็จ / ใบสั่งครัว (เครื่องพิมพ์ความร้อน 80 มม.) ----------
+const printedKitchen = new Set();
+let printReceipts = [];
+function printPref(k, def) { try { const v = localStorage.getItem("print:" + k); return v == null ? def : v === "1"; } catch { return def; } }
+function setPrintPref(k, v) { try { localStorage.setItem("print:" + k, v ? "1" : "0"); } catch {} }
+const money2 = (n) => Number(n).toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const thDateTime = (ts) => new Date(ts).toLocaleString("th-TH", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
+const PRINT_CSS = `@page{margin:0}*{box-sizing:border-box}body{margin:0;color:#000;background:#fff;font-family:Tahoma,"Leelawadee UI","Noto Sans Thai",sans-serif;font-size:13px;line-height:1.35}
+.r{width:72mm;margin:0 auto;padding:2mm 2mm 10mm}.c{text-align:center}.shop{font-size:20px;font-weight:700}.b{font-weight:700}.big{font-size:18px;font-weight:700}
+.huge{font-size:34px;font-weight:700;line-height:1.35;margin-top:2px}hr{border:0;border-top:1px dashed #000;margin:6px 0}table{width:100%;border-collapse:collapse}td{vertical-align:top;padding:2px 0}
+td.n{text-align:right;white-space:nowrap;padding-left:6px}.sub{font-size:12px}.row{display:flex;justify-content:space-between;gap:8px}.k td{font-size:17px;font-weight:700}
+.note{border:1.5px solid #000;padding:4px 6px;margin-top:6px;font-size:15px;font-weight:700}.cut{page-break-after:always;break-after:page}`;
+function printHTML(body, kitchen) {
+  let f = document.getElementById("printFrame");
+  if (f) f.remove();
+  f = document.createElement("iframe");
+  f.id = "printFrame"; f.setAttribute("aria-hidden", "true");
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
+  document.body.appendChild(f);
+  const d = f.contentDocument;
+  d.open(); d.write(`<!doctype html><html lang="th"><head><meta charset="utf-8"><title>${kitchen ? "ใบสั่งครัว" : "ใบเสร็จ"}</title><style>${PRINT_CSS}</style></head><body>${body}</body></html>`); d.close();
+  setTimeout(() => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch { toast("สั่งพิมพ์ไม่ได้ ลองใหม่อีกครั้ง"); } }, 300);
+}
+function checkBill(n) {
+  const live = S.orders.filter((o) => o.table === n && o.status !== "cancelled");
+  const m = new Map();
+  for (const o of live) for (const l of o.items) { const k = l.id + "@" + l.price; const x = m.get(k) || { name: l.name, price: l.price, qty: 0 }; x.qty += l.qty; m.set(k, x); }
+  const items = [...m.values()].map((x) => ({ ...x, amount: x.price * x.qty }));
+  const b = billFor(items.reduce((s, x) => s + x.amount, 0));
+  return { no: null, table: n, closedAt: Date.now(), items, subtotal: b.subtotal, vatPercent: b.vatPercent, vat: b.vat, total: b.total };
+}
+function receiptHTML(r, kind) {
+  const R = S.receipt || {};
+  const title = kind === "check" ? "ใบแจ้งยอด (ยังไม่ใช่ใบเสร็จ)" : kind === "test" ? "ทดสอบเครื่องพิมพ์" : (R.title || "ใบเสร็จรับเงิน") + (kind === "copy" ? " (สำเนา)" : "");
+  return `<div class="r">
+    <div class="c shop">${esc(S.shopName)}</div>
+    ${(R.lines || []).map((l) => `<div class="c sub">${esc(l)}</div>`).join("")}
+    ${R.taxId ? `<div class="c sub">เลขประจำตัวผู้เสียภาษี ${esc(R.taxId)}</div>` : ""}
+    <hr><div class="c b">${esc(title)}</div>
+    <div class="row sub"><span>${r.no ? "เลขที่ " + String(r.no).padStart(6, "0") : ""}</span><span>${r.table ? "โต๊ะ " + r.table : ""}</span></div>
+    <div class="sub">วันที่ ${thDateTime(r.closedAt)} น.</div><hr>
+    <table>${r.items.map((x) => `<tr><td>${esc(x.name)}<div class="sub">${x.qty} × ${money2(x.price)}</div></td><td class="n">${money2(x.amount)}</td></tr>`).join("")}</table><hr>
+    ${r.vatPercent ? `<div class="row"><span>รวมค่าอาหารและเครื่องดื่ม</span><span>${money2(r.subtotal)}</span></div><div class="row"><span>VAT ${r.vatPercent}%</span><span>${money2(r.vat)}</span></div>` : ""}
+    <div class="row big"><span>${kind === "check" ? "ยอดที่ต้องชำระ" : "รวมทั้งสิ้น"}</span><span>${money2(r.total)}</span></div><hr>
+    ${R.footer ? `<div class="c">${esc(R.footer)}</div>` : ""}</div>`;
+}
+function kitchenHTML(o) {
+  return `<div class="r"><div class="c b">ใบสั่งครัว</div><div class="c huge">โต๊ะ ${o.table}</div>
+    <div class="row sub"><span>ออร์เดอร์ #${o.no}${o.movedFrom ? ` (ย้ายจากโต๊ะ ${o.movedFrom})` : ""}</span><span>${hhmm(o.createdAt)}</span></div><hr>
+    <table class="k">${o.items.map((l) => `<tr><td style="width:2.4em">${l.qty}×</td><td>${esc(l.name)}</td></tr>`).join("")}</table>
+    ${o.note ? `<div class="note">หมายเหตุ: ${esc(o.note)}</div>` : ""}<hr></div>`;
+}
+async function openPrintPanel() {
+  try { printReceipts = (await api("/api/staff/receipts")).receipts; } catch { printReceipts = []; }
+  const sw = (k, def) => { const on = printPref(k, def); return `<button class="switch${on ? "" : " off"}" data-pref="${k}" data-def="${def ? 1 : 0}" aria-pressed="${on}" aria-label="${on ? "ปิด" : "เปิด"}"></button>`; };
+  document.getElementById("printBody").innerHTML = `
+    <h2><span>🖨 ใบเสร็จ / เครื่องพิมพ์</span><button class="close" data-closeprint aria-label="ปิด">×</button></h2>
+    <div class="set-row"><span>พิมพ์ใบเสร็จอัตโนมัติเมื่อปิดบิล<small>กด "รับเงินแล้ว · ปิดบิล" แล้วพิมพ์ใบเสร็จให้เลย</small></span>${sw("receiptOnClose", true)}</div>
+    <div class="set-row"><span>พิมพ์ใบสั่งครัวอัตโนมัติเมื่อมีออร์เดอร์ใหม่<small>เปิดเฉพาะเครื่องที่ต่อกับเครื่องพิมพ์ ตั้งค่าแยกแต่ละเครื่อง</small></span>${sw("kitchenAuto", false)}</div>
+    <button class="btn" style="width:100%;margin:12px 0" data-printtest="1">พิมพ์ทดสอบ</button>
+    <h3 style="margin:8px 0 4px;font-size:16px">ใบเสร็จวันนี้ (${printReceipts.length})</h3>
+    ${printReceipts.length ? printReceipts.map((r) => `<div class="rc-row"><span><b>${r.no ? String(r.no).padStart(6, "0") : "–"}</b> · โต๊ะ ${r.table} · ${hhmm(r.closedAt)}<br><span class="price">${baht(r.total)}</span></span>${r.no ? `<button class="btn" data-printre="${r.no}">🖨 พิมพ์ซ้ำ</button>` : ""}</div>`).join("") : `<div class="empty">ยังไม่มีบิลที่ปิดวันนี้</div>`}`;
+  document.getElementById("printSheet").classList.add("open");
+}
 // ทุก 15 วินาที: เช็คเมนูที่รอนานเกินกำหนด + อัปเดต "รอมากี่นาที"
 let tickN = 0;
 setInterval(() => {
