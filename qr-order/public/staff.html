@@ -85,6 +85,7 @@
   .move-bar .acts { display: flex; gap: 6px; flex-wrap: wrap; }
   .move-bar .btn { min-height: 42px; }
   .tile.open-t { border-color: var(--good); }
+  .pin-in { display: block; width: 100%; margin-top: 4px; font-size: 22px; letter-spacing: 6px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); }
   .set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .set-row small { display: block; color: var(--muted); }
   .rc-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
@@ -126,7 +127,8 @@ const ago = (ts) => { const m = mins(ts); return m < 1 ? "เมื่อกี�
 const hhmm = (ts) => new Date(ts).toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit" }) + " น.";
 const STATUS = { new: "ใหม่", cooking: "กำลังทำ", served: "เสิร์ฟแล้ว", cancelled: "ยกเลิก" };
 
-let PIN = ""; try { PIN = localStorage.getItem("staffPin") || ""; } catch {}
+// บัตรผ่านหลังใส่ PIN ถูก (เก็บในเครื่องนี้ ไม่เก็บตัว PIN)
+let TOKEN = ""; try { TOKEN = localStorage.getItem("staffToken") || ""; localStorage.removeItem("staffPin"); } catch {}
 let tab = "orders"; try { tab = localStorage.getItem("staffTab") || "orders"; } catch {}
 let sound = true; try { sound = localStorage.getItem("staffSound") !== "off"; } catch {}
 let moveMode = null; // { from, to } ตอนกำลังย้ายโต๊ะจากหน้า "ดูตามโต๊ะ"
@@ -162,9 +164,9 @@ function toast(msg) {
   clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 2600);
 }
 async function api(path, body) {
-  const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "Content-Type": "application/json", "x-staff-pin": PIN }, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "Content-Type": "application/json", "x-staff-token": TOKEN }, body: body ? JSON.stringify(body) : undefined });
   const data = await r.json().catch(() => ({}));
-  if (r.status === 401) { logout(); throw new Error("PIN ไม่ถูกต้อง"); }
+  if (r.status === 401) { logout(true); throw new Error("กรุณาเข้าสู่ระบบใหม่"); }
   if (!r.ok) throw new Error(data.error || "เกิดข้อผิดพลาด");
   return data;
 }
@@ -192,15 +194,21 @@ function loginView(err) {
     </form>`;
   document.getElementById("loginForm").onsubmit = async (e) => {
     e.preventDefault();
-    PIN = document.getElementById("pin").value.trim();
+    const pin = document.getElementById("pin").value.trim();
     try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); } catch {}
-    try { await load(); try { localStorage.setItem("staffPin", PIN); } catch {} connect(); }
-    catch (err) { loginView(err.message); }
+    try {
+      const r = await fetch("/api/staff/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || "เข้าสู่ระบบไม่ได้");
+      TOKEN = j.token; try { localStorage.setItem("staffToken", TOKEN); } catch {}
+      await load(); connect();
+    } catch (err) { loginView(err.message); }
   };
 }
-function logout() {
-  PIN = ""; try { localStorage.removeItem("staffPin"); } catch {}
-  if (es) es.close(); es = null; loginView();
+function logout(expired) {
+  if (!expired && TOKEN) fetch("/api/staff/logout", { method: "POST", headers: { "x-staff-token": TOKEN } }).catch(() => {});
+  TOKEN = ""; try { localStorage.removeItem("staffToken"); } catch {}
+  if (es) es.close(); es = null; loginView(expired ? "กรุณาเข้าสู่ระบบใหม่" : "");
 }
 
 async function load() {
@@ -220,7 +228,7 @@ async function load() {
 }
 function connect() {
   if (es) es.close();
-  es = new EventSource(`/api/stream?pin=${encodeURIComponent(PIN)}`);
+  es = new EventSource(`/api/stream?token=${encodeURIComponent(TOKEN)}`);
   let t; es.onmessage = () => { clearTimeout(t); t = setTimeout(() => load().catch(() => {}), 120); };
   es.onopen = () => load().catch(() => {}); // โหลดใหม่หลังเน็ตหลุดแล้วต่อกลับ
 }
@@ -304,6 +312,7 @@ function render() {
         <button class="btn btn-ghost" id="logoutBtn">ออก</button>
       </div>
     </header>
+    ${S.weakPin ? `<div class="alerts"><div class="alert staff" style="animation:none"><span>🔐 PIN ยังเป็นแบบง่าย (${S.publicUrl ? "ระบบเปิดให้เข้าจากอินเทอร์เน็ตแล้ว ใครก็ลองเดาได้" : "ควรเปลี่ยนก่อนเปิดให้เข้าจากอินเทอร์เน็ต"}) ตั้ง PIN ใหม่ 6 หลักขึ้นไป</span><span><button class="btn" data-pinpanel="1">ตั้ง PIN ใหม่</button></span></div></div>` : ""}
     ${calls.length || lates.length ? `<div class="alerts">${lates.map((x) => `
       <div class="alert late"><span>⏰ โต๊ะ ${x.o.table} · ${x.l.qty}× ${esc(x.l.name)} · สั่ง ${hhmm(x.o.createdAt)} รอมา ${x.m} นาที ได้หรือยัง?</span>
       <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn" data-oid="${x.o.id}" data-item="${x.idx}" data-done="1">✓ ได้แล้ว</button><button class="btn" data-snooze="${x.key}">ยังไม่ได้ · เตือนอีก ${SNOOZE_MIN} นาที</button></span></div>`).join("")}${calls.map((t) => `
@@ -360,6 +369,7 @@ document.addEventListener("click", async (e) => {
     if (b.dataset.printk) { const o = S.orders.find((x) => x.id === b.dataset.printk); if (o) printHTML(kitchenHTML(o), true); return; }
     if (b.dataset.printcheck) { printHTML(receiptHTML(checkBill(Number(b.dataset.printcheck)), "check")); return; }
     if (b.dataset.printpanel) return openPrintPanel();
+    if (b.dataset.pinpanel) return openPinPanel();
     if (b.dataset.printre) { const r = printReceipts.find((x) => String(x.no) === b.dataset.printre); if (r) printHTML(receiptHTML(r, "copy")); return; }
     if (b.dataset.printtest) {
       printHTML(receiptHTML({ no: 0, table: 0, closedAt: Date.now(), items: [{ name: "ทดสอบเครื่องพิมพ์ (ไม่ใช่ใบเสร็จจริง)", price: 0, qty: 1, amount: 0 }, { name: "ภาษาไทย ก ข ค ง สระ ุ ู ิ ี ่ ้ ๊ ๋", price: 0, qty: 1, amount: 0 }], subtotal: 0, vatPercent: S.vatPercent, vat: 0, total: 0 }, "test"));
@@ -496,6 +506,26 @@ function kitchenHTML(o) {
     <table class="k">${o.items.map((l) => `<tr><td style="width:2.4em">${l.qty}×</td><td>${esc(l.name)}</td></tr>`).join("")}</table>
     ${o.note ? `<div class="note">หมายเหตุ: ${esc(o.note)}</div>` : ""}<hr></div>`;
 }
+function openPinPanel(err) {
+  document.getElementById("printBody").innerHTML = `
+    <h2><span>🔐 ตั้ง PIN ใหม่</span><button class="close" data-closeprint aria-label="ปิด">×</button></h2>
+    <form id="pinForm" style="display:grid;gap:10px">
+      <label>PIN เดิม<input id="pinOld" type="password" inputmode="numeric" autocomplete="off" class="pin-in"></label>
+      <label>PIN ใหม่ (ตัวเลข 6–12 หลัก)<input id="pinNew" type="password" inputmode="numeric" autocomplete="off" class="pin-in"></label>
+      <label>ใส่ PIN ใหม่อีกครั้ง<input id="pinNew2" type="password" inputmode="numeric" autocomplete="off" class="pin-in"></label>
+      ${err ? `<p style="color:var(--bad);margin:0">${esc(err)}</p>` : ""}
+      <button class="btn btn-primary">บันทึก PIN ใหม่</button>
+      <p style="color:var(--muted);margin:0;font-size:14px">เปลี่ยนแล้ว เครื่องอื่นที่เข้าหน้าจอพนักงานไว้ ต้องใส่ PIN ใหม่</p>
+    </form>`;
+  document.getElementById("printSheet").classList.add("open");
+  document.getElementById("pinForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const current = document.getElementById("pinOld").value.trim(), pin = document.getElementById("pinNew").value.trim();
+    if (pin !== document.getElementById("pinNew2").value.trim()) return openPinPanel("PIN ใหม่ 2 ช่องไม่ตรงกัน");
+    try { await api("/api/staff/pin", { current, pin }); document.getElementById("printSheet").classList.remove("open"); toast("เปลี่ยน PIN แล้ว"); load(); }
+    catch (err) { openPinPanel(err.message); }
+  };
+}
 async function openPrintPanel() {
   try { printReceipts = (await api("/api/staff/receipts")).receipts; } catch { printReceipts = []; }
   const sw = (k, def) => { const on = printPref(k, def); return `<button class="switch${on ? "" : " off"}" data-pref="${k}" data-def="${def ? 1 : 0}" aria-pressed="${on}" aria-label="${on ? "ปิด" : "เปิด"}"></button>`; };
@@ -517,8 +547,8 @@ setInterval(() => {
 }, 15000);
 
 (async () => {
-  if (!PIN) return loginView();
-  try { await load(); connect(); } catch (err) { loginView(err.message === "PIN ไม่ถูกต้อง" ? "" : err.message); }
+  if (!TOKEN) return loginView();
+  try { await load(); connect(); } catch (err) { if (TOKEN) loginView(err.message); }
 })();
 </script>
 </body>

@@ -45,10 +45,10 @@
 <div class="sheet-grid" id="grid"></div>
 <script>
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-let PIN = ""; try { PIN = localStorage.getItem("staffPin") || ""; } catch {}
-if (!PIN) location.href = "/staff";
+let TOKEN = ""; try { TOKEN = localStorage.getItem("staffToken") || ""; } catch {}
+if (!TOKEN) location.href = "/staff";
 async function load(base) {
-  const q = new URLSearchParams({ pin: PIN }); if (base) q.set("base", base);
+  const q = new URLSearchParams({ token: TOKEN }); if (base) q.set("base", base);
   const [r, m] = await Promise.all([fetch("/api/staff/qr-links?" + q).then((x) => x.json()), fetch("/api/menu").then((x) => x.json())]);
   if (!r.links) { location.href = "/staff"; return; }
   document.getElementById("base").value = r.base;

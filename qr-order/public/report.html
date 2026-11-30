@@ -102,14 +102,14 @@ const dayLabel = (d, long) => { const x = new Date(d + "T00:00:00Z"); return (lo
 const monthLabel = (m, long) => { const [y, mo] = m.split("-").map(Number); return TH_MONTH[mo - 1] + (long ? " " + (y + 543) : " " + String((y + 543) % 100).padStart(2, "0")); };
 const addDays = (d, n) => { const x = new Date(d + "T00:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 
-let PIN = ""; try { PIN = localStorage.getItem("staffPin") || ""; } catch {}
-if (!PIN) location.href = "/staff";
+let TOKEN = ""; try { TOKEN = localStorage.getItem("staffToken") || ""; } catch {}
+if (!TOKEN) location.href = "/staff";
 let R = null, preset = "month", grain = null, sortBy = "qty";
 try { preset = localStorage.getItem("reportPreset") || "month"; } catch {}
 
 async function load(from, to) {
   const q = new URLSearchParams(); if (from) q.set("from", from); if (to) q.set("to", to);
-  const r = await fetch("/api/staff/report?" + q, { headers: { "x-staff-pin": PIN } });
+  const r = await fetch("/api/staff/report?" + q, { headers: { "x-staff-token": TOKEN } });
   if (r.status === 401) { location.href = "/staff"; return; }
   R = await r.json();
   document.getElementById("from").value = R.from; document.getElementById("to").value = R.to;
@@ -201,7 +201,7 @@ function render() {
   const maxV = Math.max(...items.map((i) => sortBy === "qty" ? i.qty : i.revenue), 1);
   const totalRev = items.reduce((s, i) => s + i.revenue, 0) || 1;
   const nTag = items.length >= 6 ? 3 : items.length >= 4 ? 1 : 0;
-  const dl = (type, label) => `<a class="btn" href="/api/staff/report.csv?type=${type}&from=${R.from}&to=${R.to}&pin=${encodeURIComponent(PIN)}">⬇ ${label}</a>`;
+  const dl = (type, label) => `<a class="btn" href="/api/staff/report.csv?type=${type}&from=${R.from}&to=${R.to}&token=${encodeURIComponent(TOKEN)}">⬇ ${label}</a>`;
 
   body.innerHTML = `
     <div class="kpis">

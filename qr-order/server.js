@@ -11,6 +11,9 @@ const ROOT = __dirname;
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, "data");
 const STATE_FILE = path.join(DATA_DIR, "state.json");
 const SECRET_FILE = path.join(DATA_DIR, "secret.txt");
+const PIN_FILE = path.join(DATA_DIR, "pin.txt"); // PIN ที่ตั้งใหม่จากหน้าจอพนักงาน
+const PUBLIC_URL_FILE = path.join(ROOT, "public-url.txt"); // เขียนโดย setup-internet-windows.bat
+const readText = (f) => { try { return fs.readFileSync(f, "utf8").replace(/^\uFEFF/, "").trim(); } catch { return ""; } };
 const SALES_DIR = path.join(DATA_DIR, "sales"); // ประวัติการขาย 1 ไฟล์ต่อเดือน เก็บถาวร
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -19,7 +22,7 @@ fs.mkdirSync(SALES_DIR, { recursive: true });
 // ---------- config & menu (อ่านใหม่ทุกครั้ง แก้ไฟล์แล้วมีผลทันที ไม่ต้องรีสตาร์ท) ----------
 function readJson(file, fallback) {
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   } catch (e) {
     if (fallback !== undefined) return fallback;
     throw new Error(`อ่านไฟล์ ${path.basename(file)} ไม่ได้: ${e.message}`);
@@ -48,8 +51,8 @@ function config() {
       taxId: String((c.receipt && c.receipt.taxId) || ""),
       footer: String((c.receipt && c.receipt.footer) || ""),
     },
-    staffPin: String(process.env.STAFF_PIN || c.staffPin || "1234"),
-    publicUrl: (process.env.PUBLIC_URL || c.publicUrl || "").replace(/\/+$/, ""),
+    staffPin: String(process.env.STAFF_PIN || readText(PIN_FILE) || c.staffPin || "1234"),
+    publicUrl: (process.env.PUBLIC_URL || c.publicUrl || readText(PUBLIC_URL_FILE) || "").replace(/\/+$/, ""),
   };
 }
 function menu() {
@@ -166,11 +169,49 @@ app.set("trust proxy", true);
 app.use(express.json({ limit: "50kb" }));
 app.use(express.static(path.join(ROOT, "public"), { extensions: ["html"] }));
 
+// ---------- เข้าสู่ระบบพนักงาน ----------
+// ใส่ PIN ครั้งเดียวได้ "บัตรผ่าน" (token) เก็บไว้ในเครื่อง ไม่ต้องส่ง PIN ทุกครั้ง
+// ใส่ PIN ผิดเกิน 10 ครั้งใน 10 นาที จะล็อกการเข้าสู่ระบบ 10 นาที (เครื่องที่เข้าไว้แล้วใช้ต่อได้)
+state.tokens = Array.isArray(state.tokens) ? state.tokens : [];
+const safeEq = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+const tokenOk = (t) => !!t && state.tokens.some((x) => safeEq(x.t, t));
+let loginFails = [], loginLockUntil = 0;
 function staffOnly(req, res, next) {
-  const pin = req.get("x-staff-pin") || req.query.pin;
-  if (String(pin || "") !== config().staffPin) return res.status(401).json({ error: "PIN ไม่ถูกต้อง" });
+  const t = req.get("x-staff-token") || req.query.token;
+  if (!tokenOk(t)) return res.status(401).json({ error: "กรุณาเข้าสู่ระบบใหม่" });
   next();
 }
+app.post("/api/staff/login", (req, res) => {
+  const now = Date.now();
+  if (now < loginLockUntil) return res.status(429).json({ error: `ใส่ PIN ผิดหลายครั้ง ลองใหม่ในอีก ${Math.ceil((loginLockUntil - now) / 60000)} นาที` });
+  if (!safeEq((req.body && req.body.pin) || "", config().staffPin)) {
+    loginFails = loginFails.filter((x) => now - x < 10 * 60000).concat(now);
+    if (loginFails.length >= 10) { loginLockUntil = now + 10 * 60000; loginFails = []; }
+    return res.status(401).json({ error: "PIN ไม่ถูกต้อง" });
+  }
+  const t = crypto.randomBytes(24).toString("hex");
+  state.tokens = state.tokens.concat({ t, at: now }).slice(-30);
+  save();
+  res.json({ token: t });
+});
+app.post("/api/staff/logout", staffOnly, (req, res) => {
+  const t = req.get("x-staff-token") || req.query.token;
+  state.tokens = state.tokens.filter((x) => !safeEq(x.t, t));
+  save();
+  res.json({ ok: true });
+});
+// เปลี่ยน PIN (อย่างน้อย 6 หลัก) แล้วให้เครื่องอื่นเข้าสู่ระบบใหม่
+app.post("/api/staff/pin", staffOnly, (req, res) => {
+  const { current, pin } = req.body || {};
+  if (!safeEq(current || "", config().staffPin)) return res.status(400).json({ error: "PIN เดิมไม่ถูกต้อง" });
+  if (!/^\d{6,12}$/.test(String(pin || ""))) return res.status(400).json({ error: "PIN ใหม่ต้องเป็นตัวเลข 6–12 หลัก" });
+  if (process.env.STAFF_PIN) return res.status(400).json({ error: "PIN ถูกกำหนดจากตัวแปร STAFF_PIN ของเซิร์ฟเวอร์ เปลี่ยนจากหน้านี้ไม่ได้" });
+  fs.writeFileSync(PIN_FILE, String(pin));
+  const mine = req.get("x-staff-token") || req.query.token;
+  state.tokens = state.tokens.filter((x) => safeEq(x.t, mine));
+  save();
+  res.json({ ok: true });
+});
 
 // เมนู (ลูกค้าและพนักงานใช้ร่วมกัน)
 app.get("/api/menu", (req, res) => {
@@ -263,7 +304,7 @@ app.get("/api/stream", (req, res) => {
   if (req.query.table != null) {
     table = Number(req.query.table);
     if (!tableOk(table, req.query.k)) return res.status(403).end();
-  } else if (String(req.query.pin || "") !== config().staffPin) {
+  } else if (!tokenOk(req.query.token)) {
     return res.status(401).end();
   }
   res.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive", "X-Accel-Buffering": "no" });
@@ -292,7 +333,7 @@ app.get("/api/staff/state", staffOnly, (req, res) => {
       call: state.calls[t] || null,
     });
   }
-  res.json({ shopName: c.shopName, requireOpenTable: c.requireOpenTable, lateMinutes: c.lateMinutes, vatPercent: c.vatPercent, receipt: c.receipt, now: Date.now(), orders: openOrders(), tables, soldOut: state.soldOut, today: today() });
+  res.json({ shopName: c.shopName, requireOpenTable: c.requireOpenTable, lateMinutes: c.lateMinutes, vatPercent: c.vatPercent, receipt: c.receipt, weakPin: c.staffPin === "1234" || c.staffPin.length < 6, publicUrl: c.publicUrl, now: Date.now(), orders: openOrders(), tables, soldOut: state.soldOut, today: today() });
 });
 
 app.post("/api/staff/order/:id/status", staffOnly, (req, res) => {
