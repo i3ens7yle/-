@@ -1,0 +1,20 @@
+{
+  "shopName": "อาม่าแคมป์",
+  "tagline": "มาบ้านอาม่ากันนะจ๊ะ",
+  "logo": "/logo.jpg",
+  "tables": 20,
+  "requireOpenTable": false,
+  "lateMinutes": 20,
+  "vatPercent": 7,
+  "dayStartHour": 6,
+  "receipt": {
+    "title": "ใบเสร็จรับเงิน",
+    "lines": [
+      "มาบ้านอาม่ากันนะจ๊ะ"
+    ],
+    "taxId": "",
+    "footer": "ขอบคุณที่มาบ้านอาม่านะจ๊ะ"
+  },
+  "staffPin": "1234",
+  "publicUrl": ""
+}
