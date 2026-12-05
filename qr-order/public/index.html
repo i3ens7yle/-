@@ -33,7 +33,10 @@
   .item .info { flex: 1; min-width: 0; }
   .item.has-img { padding-left: 10px; }
   .thumb { flex: none; width: 84px; height: 84px; border-radius: 12px; overflow: hidden; border: 0; padding: 0; background: var(--line); cursor: zoom-in; }
+  .thumb { position: relative; }
   .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb .ill { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,.6); color: #fff; font-size: 11px; line-height: 1.5; text-align: center; }
+  .zoom .credit { font-size: 12px; opacity: .75; max-width: min(92vw, 480px); text-align: center; }
   .zoom { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.82); display: none; align-items: center; justify-content: center; padding: 16px; flex-direction: column; gap: 12px; color: #fff; }
   .zoom.open { display: flex; }
   .zoom img { width: min(92vw, 480px); height: auto; border-radius: 16px; }
@@ -87,7 +90,7 @@
 <body>
 <div id="app"></div>
 <div class="toast" id="toast"></div>
-<div class="zoom" id="zoom" role="dialog" aria-modal="true" aria-label="รูปอาหาร"><img id="zoomImg" alt=""><div class="cap" id="zoomCap"></div><div style="opacity:.75;font-size:14px">แตะที่ไหนก็ได้เพื่อปิด</div></div>
+<div class="zoom" id="zoom" role="dialog" aria-modal="true" aria-label="รูปอาหาร"><img id="zoomImg" alt=""><div class="cap" id="zoomCap"></div><div class="credit" id="zoomCredit"></div><div style="opacity:.75;font-size:14px">แตะที่ไหนก็ได้เพื่อปิด</div></div>
 
 <div class="sheet-bg" id="cartSheet"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="cartTitle">
   <h2><span id="cartTitle">ตะกร้าของโต๊ะ <span class="tno"></span></span><button class="close" data-close aria-label="ปิด">×</button></h2>
@@ -171,7 +174,7 @@ function render() {
       const ctrl = i.soldOut ? `<span class="sold-tag">หมด</span>`
         : q ? `<div class="qty"><button class="minus" data-id="${esc(i.id)}" data-d="-1" aria-label="ลด ${esc(i.name)}">−</button><span>${q}</span><button data-id="${esc(i.id)}" data-d="1" aria-label="เพิ่ม ${esc(i.name)}">+</button></div>`
         : `<div class="qty"><button data-id="${esc(i.id)}" data-d="1" aria-label="เพิ่ม ${esc(i.name)}">+</button></div>`;
-      const img = i.image ? `<button class="thumb" data-zoom="${esc(i.id)}" aria-label="ดูรูป ${esc(i.name)}"><img src="${esc(i.image)}" alt="" loading="lazy" width="84" height="84"></button>` : "";
+      const img = i.image ? `<button class="thumb" data-zoom="${esc(i.id)}" aria-label="ดูรูป ${esc(i.name)}"><img src="${esc(i.image)}" alt="" loading="lazy" width="84" height="84">${i.stock ? `<span class="ill">ภาพประกอบ</span>` : ""}</button>` : "";
       return `<div class="item${i.soldOut ? " sold" : ""}${img ? " has-img" : ""}">${img}<div class="info"><div class="name">${esc(i.name)}</div>${i.desc ? `<div class="desc">${esc(i.desc)}</div>` : ""}<div class="price">${baht(i.price)}</div></div>${ctrl}</div>`;
     }).join("")}</section>`;
   }).join("");
@@ -235,6 +238,7 @@ document.addEventListener("click", async (e) => {
     const it = MENU.items.find((x) => x.id === b.dataset.zoom); if (!it) return;
     document.getElementById("zoomImg").src = it.image;
     document.getElementById("zoomCap").textContent = `${it.name} · ${baht(it.price)}`;
+    document.getElementById("zoomCredit").textContent = it.stock ? `ภาพประกอบ ไม่ใช่จานจริงของร้าน · ภาพ: ${it.credit || ""} (Wikimedia Commons)` : "";
     return document.getElementById("zoom").classList.add("open");
   }
   if (b.dataset.d) return setQty(b.dataset.id, (cart[b.dataset.id] || 0) + Number(b.dataset.d));
