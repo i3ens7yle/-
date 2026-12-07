@@ -8,6 +8,12 @@ if errorlevel 1 (
   pause
   exit /b
 )
+rem Already running in the background (installed with INSTALL-SHOP-WINDOWS.bat)? Just open the staff screen.
+powershell -NoProfile -Command "try { Invoke-WebRequest http://localhost:3000/api/menu -UseBasicParsing -TimeoutSec 2 | Out-Null; exit 0 } catch { exit 1 }"
+if not errorlevel 1 (
+  start "" http://localhost:3000/staff
+  exit /b
+)
 if not exist node_modules (
   echo First run: installing, please wait...
   call npm install

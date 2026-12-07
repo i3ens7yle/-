@@ -19,6 +19,20 @@ const PORT = Number(process.env.PORT) || 3000;
 
 fs.mkdirSync(SALES_DIR, { recursive: true });
 
+// เวลารันเบื้องหลัง (ไม่มีหน้าต่าง) ให้เขียนข้อความทั้งหมดลงไฟล์ QR_LOG ไว้ตรวจปัญหา
+if (process.env.QR_LOG) {
+  const logFile = process.env.QR_LOG;
+  try { if (fs.statSync(logFile).size > 1e6) fs.renameSync(logFile, logFile + ".old"); } catch {}
+  const write = (lvl, args) => {
+    const msg = args.map((a) => (typeof a === "string" ? a : (a && a.stack) || JSON.stringify(a))).join(" ");
+    try { fs.appendFileSync(logFile, `[${new Date().toISOString()}] ${lvl} ${msg}\n`); } catch {}
+  };
+  console.log = (...a) => write("INFO", a);
+  console.warn = (...a) => write("WARN", a);
+  console.error = (...a) => write("ERROR", a);
+  process.on("uncaughtException", (e) => { write("FATAL", [e]); process.exit(1); });
+}
+
 // ---------- config & menu (อ่านใหม่ทุกครั้ง แก้ไฟล์แล้วมีผลทันที ไม่ต้องรีสตาร์ท) ----------
 function readJson(file, fallback) {
   try {
@@ -585,9 +599,39 @@ app.get("/api/staff/qr/:t.svg", staffOnly, async (req, res) => {
   res.type("image/svg+xml").send(svg);
 });
 
-app.listen(PORT, () => {
+// ---------- สำรองข้อมูลอัตโนมัติวันละครั้ง (data/backups/ปี-เดือน-วัน เก็บ 30 วันล่าสุด) ----------
+const BACKUP_DIR = path.join(DATA_DIR, "backups");
+function dailyBackup() {
+  try {
+    const day = bangkokDate(Date.now());
+    const dest = path.join(BACKUP_DIR, day);
+    if (fs.existsSync(dest)) return;
+    fs.mkdirSync(dest, { recursive: true });
+    for (const name of fs.readdirSync(DATA_DIR)) {
+      if (name === "backups" || name.endsWith(".tmp") || name.endsWith(".log")) continue;
+      fs.cpSync(path.join(DATA_DIR, name), path.join(dest, name), { recursive: true });
+    }
+    const old = fs.readdirSync(BACKUP_DIR).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().slice(0, -30);
+    for (const d of old) fs.rmSync(path.join(BACKUP_DIR, d), { recursive: true, force: true });
+  } catch (e) {
+    console.warn("สำรองข้อมูลไม่สำเร็จ:", e.message);
+  }
+}
+dailyBackup();
+setInterval(dailyBackup, 3 * 3600e3);
+
+app.listen(PORT, (err) => {
+  // Express 5 ส่ง error มาที่นี่ เช่น เปิดระบบซ้ำ 2 หน้าต่าง
+  if (err) {
+    if (err.code === "EADDRINUSE") {
+      console.log(`\n  ระบบเปิดอยู่แล้ว (มีโปรแกรมใช้พอร์ต ${PORT}) เปิด http://localhost:${PORT}/staff ได้เลย\n`);
+      process.exit(2);
+    }
+    throw err;
+  }
   console.log(`\n  ระบบสั่งอาหาร QR พร้อมแล้ว`);
   console.log(`  หน้าพนักงาน:   http://localhost:${PORT}/staff   (PIN ใน config.json)`);
   console.log(`  พิมพ์ QR โต๊ะ: http://localhost:${PORT}/qr`);
   console.log(`  ในวง Wi-Fi ร้าน: http://${lanAddress()}:${PORT}\n`);
 });
+
