@@ -42,6 +42,8 @@ const (
 	maxPinFails = 5
 )
 
+var seedHook func(*Store)
+
 var (
 	ict         = time.FixedZone("ICT", 7*3600)
 	deviceRe    = regexp.MustCompile(`^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$`)
@@ -74,12 +76,14 @@ type Settings struct {
 }
 
 type Employee struct {
-	ID     string  `json:"id"`
-	Name   string  `json:"name"`
-	PIN    string  `json:"pin"`
-	Start  string  `json:"start"`
-	Rate   float64 `json:"rate"`
-	Active bool    `json:"active"`
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	PIN      string   `json:"pin"`
+	Start    string   `json:"start"`
+	Rate     float64  `json:"rate"`              // ค่าจ้างต่อวัน (รายวัน) หรือต่อเดือน (รายเดือน)
+	PayType  string   `json:"payType,omitempty"` // daily / monthly
+	Active   bool     `json:"active"`
+	Schedule []string `json:"schedule,omitempty"` // ตารางประจำสัปดาห์ อา..ส: รหัสกะ / "OFF"
 }
 
 type Punch struct {
@@ -92,6 +96,12 @@ type Punch struct {
 	DeviceID   string `json:"deviceId,omitempty"`
 	DeviceName string `json:"deviceName,omitempty"`
 	Flags      string `json:"flags,omitempty"`
+	Kind       string `json:"kind,omitempty"`   // "" = ลงเวลา, "void" = ยกเลิกรายการ RefTS
+	RefTS      int64  `json:"refTs,omitempty"`  // void: เวลาของรายการที่ถูกยกเลิก
+	Reason     string `json:"reason,omitempty"` // เหตุผล (แก้ไข/ยกเลิก/เพิ่มย้อนหลัง)
+	By         string `json:"by,omitempty"`     // owner / kiosk
+	Prev       string `json:"prev,omitempty"`   // ลายเซ็นของรายการก่อนหน้า (ต่อกันเป็นโซ่)
+	Hash       string `json:"hash,omitempty"`   // ลายเซ็นของรายการนี้
 }
 
 type Device struct {
@@ -133,7 +143,14 @@ type Store struct {
 	dir      string
 	set      Settings
 	emps     []Employee
-	punches  []Punch
+	ledger   []Punch // ทุกเหตุการณ์ตามลำดับในไฟล์ (ไม่ลบ ไม่แก้)
+	punches  []Punch // รายการลงเวลาที่มีผล (ไม่รวมที่ถูกยกเลิก) เรียงตามเวลา
+	voided   []Punch // รายการที่ถูกยกเลิก (ไว้แสดงในไทม์ชีท)
+	lastHash string
+	badLines int
+	maxTS    int64
+	sch      Schedule
+	clock    clockState
 	devs     []Device
 	faces    []FaceRec
 	fails    map[string]*failInfo
@@ -201,6 +218,9 @@ func openStore(dir string) (*Store, error) {
 	if s.faces == nil {
 		s.faces = []FaceRec{}
 	}
+	if err := s.loadSchedule(); err != nil {
+		return nil, err
+	}
 	if s.set.FaceMinShiftH <= 0 {
 		s.set.FaceMinShiftH = 4
 	}
@@ -236,20 +256,6 @@ func (s *Store) saveEmployees() error { return writeJSON(s.path("employees.json"
 func (s *Store) saveDevices() error   { return writeJSON(s.path("devices.json"), s.devs) }
 func (s *Store) saveFaces() error     { return writeJSON(s.path("faces.json"), s.faces) }
 
-// เขียนไฟล์บันทึกเวลาใหม่ทั้งไฟล์ (ใช้ตอนยกเลิกรายการ)
-func (s *Store) rewritePunches() error {
-	var buf bytes.Buffer
-	for _, p := range s.punches {
-		b, _ := json.Marshal(p)
-		buf.Write(append(b, '\n'))
-	}
-	tmp := s.path("punches.jsonl.tmp")
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path("punches.jsonl"))
-}
-
 func (s *Store) loadPunches() error {
 	b, err := os.ReadFile(s.path("punches.jsonl"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -266,15 +272,64 @@ func (s *Store) loadPunches() error {
 		var p Punch
 		if err := json.Unmarshal(line, &p); err != nil {
 			log.Printf("ข้ามบรรทัด %d ใน punches.jsonl ที่อ่านไม่ได้: %v", i+1, err)
+			s.badLines++
 			continue
 		}
-		s.punches = append(s.punches, p)
+		s.ledger = append(s.ledger, p)
+		if p.Hash != "" {
+			s.lastHash = p.Hash
+		}
 	}
-	sort.SliceStable(s.punches, func(a, b int) bool { return s.punches[a].TS < s.punches[b].TS })
+	s.rebuild()
 	return nil
 }
 
+// คำนวณรายการที่มีผลจากสมุดบันทึก: ตัดรายการที่ถูกยกเลิกออก แล้วเรียงตามเวลา
+func (s *Store) rebuild() {
+	void := map[string]bool{}
+	for _, e := range s.ledger {
+		if e.Kind == "void" {
+			void[e.ID+"|"+strconv.FormatInt(e.RefTS, 10)] = true
+		}
+	}
+	s.punches, s.voided = []Punch{}, []Punch{}
+	for _, e := range s.ledger {
+		if e.Kind != "" {
+			continue
+		}
+		if void[e.ID+"|"+strconv.FormatInt(e.TS, 10)] {
+			s.voided = append(s.voided, e)
+			continue
+		}
+		s.punches = append(s.punches, e)
+		if e.Channel != "manual" && e.TS > s.maxTS {
+			s.maxTS = e.TS
+		}
+	}
+	sort.SliceStable(s.punches, func(a, b int) bool { return s.punches[a].TS < s.punches[b].TS })
+}
+
+// ลายเซ็นของรายการ (HMAC ด้วยรหัสลับของร้าน) — ถ้ามีคนแก้ไฟล์ด้วยมือ ลายเซ็นจะไม่ตรง
+func (s *Store) sign(p Punch) string {
+	p.Hash = ""
+	b, _ := json.Marshal(p)
+	mac := hmac.New(sha256.New, []byte(s.set.Secret))
+	mac.Write(b)
+	return hex.EncodeToString(mac.Sum(nil))[:32]
+}
+
+type ledgerState struct {
+	Count    int    `json:"count"`
+	LastHash string `json:"lastHash"`
+}
+
+// บันทึกต่อท้ายสมุด (ไม่มีการลบหรือแก้บรรทัดเดิม)
 func (s *Store) appendPunch(p Punch) error {
+	if p.Kind == "" && p.Channel != "manual" && p.TS < s.maxTS-60000 {
+		p.Flags = strings.TrimPrefix(p.Flags+" / ⚠️ นาฬิกาคอมเดินย้อนหลัง", " / ")
+	}
+	p.Prev = s.lastHash
+	p.Hash = s.sign(p)
 	b, _ := json.Marshal(p)
 	f, err := os.OpenFile(s.path("punches.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -291,8 +346,43 @@ func (s *Store) appendPunch(p Punch) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	s.punches = append(s.punches, p)
-	return nil
+	s.ledger = append(s.ledger, p)
+	s.lastHash = p.Hash
+	s.rebuild()
+	return writeJSON(s.path("ledger.state"), ledgerState{Count: len(s.ledger), LastHash: s.lastHash})
+}
+
+// ตรวจความถูกต้องของสมุดบันทึกเวลา: ลายเซ็นทุกบรรทัด, ลำดับต่อเนื่อง, บรรทัดท้ายไม่ถูกลบ
+func (s *Store) verifyLedger() map[string]any {
+	problems := []string{}
+	legacy, signed, prev := 0, 0, ""
+	for i, e := range s.ledger {
+		line := i + 1
+		if e.Hash == "" {
+			if signed > 0 {
+				problems = append(problems, fmt.Sprintf("บรรทัด %d ไม่มีลายเซ็น (ถูกเพิ่มนอกโปรแกรม)", line))
+			} else {
+				legacy++
+			}
+			continue
+		}
+		if e.Prev != prev {
+			problems = append(problems, fmt.Sprintf("บรรทัด %d ลำดับไม่ต่อเนื่อง (มีบรรทัดถูกลบหรือแทรก)", line))
+		}
+		if s.sign(e) != e.Hash {
+			problems = append(problems, fmt.Sprintf("บรรทัด %d ถูกแก้ไขนอกโปรแกรม (%s %s)", line, e.Name, tOf(e.TS).Format("02/01 15:04")))
+		}
+		prev = e.Hash
+		signed++
+	}
+	var st ledgerState
+	if err := readJSON(s.path("ledger.state"), &st); err == nil && (st.Count > len(s.ledger) || (st.Count == len(s.ledger) && st.LastHash != prev)) {
+		problems = append(problems, fmt.Sprintf("รายการท้ายไฟล์หายไป (เคยมี %d รายการ ตอนนี้เหลือ %d)", st.Count, len(s.ledger)))
+	}
+	if s.badLines > 0 {
+		problems = append(problems, fmt.Sprintf("มี %d บรรทัดที่อ่านไม่ได้", s.badLines))
+	}
+	return map[string]any{"ok": len(problems) == 0, "total": len(s.ledger), "signed": signed, "legacy": legacy, "problems": problems}
 }
 
 // ───────────────────────── เวลา ─────────────────────────
@@ -588,6 +678,7 @@ func (s *Store) routes() http.Handler {
 	mux.HandleFunc("GET /api/employees", s.api(false, s.apiEmployees))
 	mux.HandleFunc("POST /api/login", s.api(false, s.apiLogin))
 	mux.HandleFunc("POST /api/punch", s.api(false, s.apiPunch))
+	mux.HandleFunc("POST /api/me", s.api(false, s.apiMe))
 
 	mux.HandleFunc("GET /api/admin/status", s.api(false, s.apiAdminStatus))
 	mux.HandleFunc("POST /api/admin/setup", s.api(false, s.apiAdminSetup))
@@ -602,7 +693,19 @@ func (s *Store) routes() http.Handler {
 	mux.HandleFunc("GET /api/admin/employees", s.api(true, s.apiAdminEmployees))
 	mux.HandleFunc("POST /api/admin/employees", s.api(true, s.apiSaveEmployees))
 	mux.HandleFunc("POST /api/admin/device", s.api(true, s.apiDevice))
-	mux.HandleFunc("GET /api/admin/summary", s.api(true, s.apiSummary))
+	mux.HandleFunc("GET /api/admin/schedule", s.api(true, s.apiSchedule))
+	mux.HandleFunc("POST /api/admin/shifts", s.api(true, s.apiSaveShifts))
+	mux.HandleFunc("POST /api/admin/emp-schedule", s.api(true, s.apiSaveEmpSchedule))
+	mux.HandleFunc("POST /api/admin/rules", s.api(true, s.apiSaveRules))
+	mux.HandleFunc("GET /api/admin/timesheet", s.api(true, s.apiTimesheet))
+	mux.HandleFunc("GET /api/admin/payroll", s.api(true, s.apiPayroll))
+	mux.HandleFunc("POST /api/admin/dayplan", s.api(true, s.apiDayPlan))
+	mux.HandleFunc("POST /api/admin/punch-add", s.api(true, s.apiAddPunch))
+	mux.HandleFunc("POST /api/admin/punch-void", s.api(true, s.apiVoidPunch))
+	mux.HandleFunc("POST /api/admin/ot", s.api(true, s.apiApproveOT))
+	mux.HandleFunc("POST /api/admin/lock", s.api(true, s.apiLock))
+	mux.HandleFunc("GET /api/admin/audit", s.api(true, s.apiAudit))
+	mux.HandleFunc("GET /api/admin/integrity", s.api(true, s.apiIntegrity))
 	mux.HandleFunc("GET /api/admin/settings", s.api(true, s.apiGetSettings))
 	mux.HandleFunc("POST /api/admin/settings", s.api(true, s.apiSaveSettings))
 	mux.HandleFunc("POST /api/admin/startup", s.api(true, s.apiStartup))
@@ -741,7 +844,8 @@ func (s *Store) apiPunch(w http.ResponseWriter, r *http.Request) (map[string]any
 func (s *Store) apiAdminStatus(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
 	return map[string]any{
 		"needsSetup": s.set.AdminPIN == "", "loggedIn": s.isAdmin(r), "local": isLoopback(r),
-		"shopName": s.set.ShopName,
+		"clockWarning": s.clock.warning(),
+		"shopName":     s.set.ShopName,
 	}, nil
 }
 
@@ -935,6 +1039,20 @@ func (s *Store) apiSaveEmployees(w http.ResponseWriter, r *http.Request) (map[st
 		if e.Rate < 0 {
 			e.Rate = 0
 		}
+		if e.PayType != "monthly" {
+			e.PayType = "daily"
+		}
+		if old := s.emp(e.ID); old != nil {
+			e.Schedule = old.Schedule
+			if old.Rate != e.Rate || old.PayType != e.PayType {
+				s.audit("แก้ค่าจ้าง", fmt.Sprintf("%s: %v (%s) → %v (%s)", e.Name, old.Rate, old.payType(), e.Rate, e.PayType), "")
+			}
+			if old.PIN != e.PIN {
+				s.audit("เปลี่ยน PIN", e.Name, "")
+			}
+		} else {
+			s.audit("เพิ่มพนักงาน", e.ID+" "+e.Name, "")
+		}
 		clean = append(clean, e)
 	}
 	s.emps = clean
@@ -1023,179 +1141,6 @@ func (s *Store) servePhoto(w http.ResponseWriter, r *http.Request) {
 
 // ───────────────────────── สรุปรายเดือน ─────────────────────────
 
-type shiftRow struct {
-	Date, ID, Name, In, Out, Note string
-	Hours                         float64
-	HasHours                      bool
-	Late                          int
-}
-
-type totalRow struct {
-	ID, Name                 string
-	Days                     int
-	Hours                    float64
-	Late, LateCount, Missing int
-	Rate, Pay                float64
-}
-
-func (s *Store) pairShifts() []shiftRow {
-	maxMs := int64(s.set.MaxShiftHours) * 3600000
-	byEmp := map[string][]Punch{}
-	ids := []string{}
-	for _, p := range s.punches {
-		if _, ok := byEmp[p.ID]; !ok {
-			ids = append(ids, p.ID)
-		}
-		byEmp[p.ID] = append(byEmp[p.ID], p)
-	}
-	rows := []shiftRow{}
-	push := func(in, out *Punch) {
-		base := in
-		if base == nil {
-			base = out
-		}
-		r := shiftRow{ID: base.ID, Name: base.Name}
-		if in != nil {
-			r.Date, r.In = dayOf(in.TS), hm(in.TS)
-			if e := s.emp(in.ID); e != nil && minutesOf(e.Start) >= 0 {
-				diff := minutesOf(r.In) - minutesOf(e.Start)
-				if diff > 720 {
-					diff -= 1440
-				}
-				if diff < -720 {
-					diff += 1440
-				}
-				if diff > 0 {
-					r.Late = diff
-				}
-			}
-		} else {
-			r.Date = shiftDay(out.TS)
-		}
-		if out != nil {
-			r.Out = hm(out.TS)
-		}
-		if in != nil && out != nil {
-			r.Hours = math.Round(float64(out.TS-in.TS)/36000) / 100
-			r.HasHours = true
-		}
-		switch {
-		case in == nil:
-			r.Note = "ลืมลงเวลาเข้า"
-		case out == nil && nowMS()-in.TS < maxMs:
-			r.Note = "ยังทำงานอยู่"
-		case out == nil:
-			r.Note = "ลืมลงเวลาออก"
-		}
-		rows = append(rows, r)
-	}
-	for _, id := range ids {
-		var pending *Punch
-		for i := range byEmp[id] {
-			p := &byEmp[id][i]
-			if p.Type == "IN" {
-				if pending != nil {
-					push(pending, nil)
-				}
-				pending = p
-			} else if pending != nil && p.TS-pending.TS <= maxMs {
-				push(pending, p)
-				pending = nil
-			} else {
-				if pending != nil {
-					push(pending, nil)
-				}
-				pending = nil
-				push(nil, p)
-			}
-		}
-		if pending != nil {
-			push(pending, nil)
-		}
-	}
-	sort.SliceStable(rows, func(a, b int) bool {
-		if rows[a].Date != rows[b].Date {
-			return rows[a].Date < rows[b].Date
-		}
-		return rows[a].In < rows[b].In
-	})
-	return rows
-}
-
-func (s *Store) summary(month string) ([]totalRow, []shiftRow, []Punch) {
-	rows := []shiftRow{}
-	for _, r := range s.pairShifts() {
-		if strings.HasPrefix(r.Date, month) {
-			rows = append(rows, r)
-		}
-	}
-	totals := map[string]*totalRow{}
-	days := map[string]map[string]bool{}
-	for _, r := range rows {
-		t := totals[r.ID]
-		if t == nil {
-			t = &totalRow{ID: r.ID, Name: r.Name}
-			totals[r.ID] = t
-			days[r.ID] = map[string]bool{}
-		}
-		if r.In != "" {
-			days[r.ID][r.Date] = true
-		}
-		t.Hours += r.Hours
-		if r.Late > 0 {
-			t.Late += r.Late
-			t.LateCount++
-		}
-		if r.Note == "ลืมลงเวลาออก" || r.Note == "ลืมลงเวลาเข้า" {
-			t.Missing++
-		}
-	}
-	out := []totalRow{}
-	for id, t := range totals {
-		t.Days = len(days[id])
-		t.Hours = math.Round(t.Hours*100) / 100
-		if e := s.emp(id); e != nil {
-			t.Name, t.Rate = e.Name, e.Rate
-		}
-		t.Pay = float64(t.Days) * t.Rate
-		out = append(out, *t)
-	}
-	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
-	flagged := []Punch{}
-	for _, p := range s.punches {
-		if p.Flags != "" && strings.HasPrefix(shiftDay(p.TS), month) {
-			flagged = append(flagged, p)
-		}
-	}
-	return out, rows, flagged
-}
-
-func monthParam(r *http.Request) string {
-	m := r.URL.Query().Get("m")
-	if _, err := time.Parse("2006-01", m); err != nil {
-		return shiftDay(nowMS())[:7]
-	}
-	return m
-}
-
-func (s *Store) apiSummary(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
-	month := monthParam(r)
-	totals, rows, flagged := s.summary(month)
-	t, _ := time.ParseInLocation("2006-01", month, ict)
-	fl := []map[string]string{}
-	for _, p := range flagged {
-		fl = append(fl, map[string]string{"date": shiftDay(p.TS), "time": hm(p.TS), "name": p.Name, "label": typeLabel[p.Type], "deviceId": p.DeviceID, "flags": p.Flags})
-	}
-	totalPay := 0.0
-	for _, t := range totals {
-		totalPay += t.Pay
-	}
-	return map[string]any{
-		"month": month, "label": thaiMonths[t.Month()-1] + " " + strconv.Itoa(t.Year()+543),
-		"totals": totals, "rows": rows, "flagged": fl, "totalPay": totalPay,
-	}, nil
-}
-
 // ───────────────────────── สำรองข้อมูล / ดูแลประจำวัน ─────────────────────────
 
 func copyFile(src, dst string) error {
@@ -1227,7 +1172,7 @@ func (s *Store) maintenance() {
 	dst := filepath.Join(s.backupDir(), today)
 	if _, err := os.Stat(dst); errors.Is(err, fs.ErrNotExist) {
 		if err := os.MkdirAll(dst, 0o755); err == nil {
-			for _, f := range []string{"settings.json", "employees.json", "devices.json", "faces.json", "punches.jsonl"} {
+			for _, f := range []string{"settings.json", "employees.json", "devices.json", "faces.json", "schedule.json", "audit.jsonl", "ledger.state", "punches.jsonl"} {
 				if _, err := os.Stat(s.path(f)); err == nil {
 					if err := copyFile(s.path(f), filepath.Join(dst, f)); err != nil {
 						log.Printf("สำรอง %s ไม่สำเร็จ: %v", f, err)
@@ -1264,7 +1209,7 @@ func (s *Store) backupZip(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	for _, f := range []string{"settings.json", "employees.json", "devices.json", "faces.json", "punches.jsonl"} {
+	for _, f := range []string{"settings.json", "employees.json", "devices.json", "faces.json", "schedule.json", "audit.jsonl", "ledger.state", "punches.jsonl"} {
 		b, err := os.ReadFile(s.path(f))
 		if err != nil {
 			continue
@@ -1394,6 +1339,9 @@ func main() {
 		pause()
 		os.Exit(1)
 	}
+	if seedHook != nil { // เฉพาะรุ่นทดสอบ (build tag demo)
+		seedHook(s)
+	}
 	port := s.set.Port
 	if v, err := strconv.Atoi(os.Getenv("AMACAMP_PORT")); err == nil {
 		port = v
@@ -1431,6 +1379,24 @@ func main() {
 			time.Sleep(20 * time.Minute)
 		}
 	}()
+	go func() { // เทียบนาฬิกาคอมกับเวลาจริงทุกชั่วโมง
+		for {
+			if c, err := checkClock(); err == nil {
+				s.mu.Lock()
+				s.clock = c
+				s.mu.Unlock()
+				if w := c.warning(); w != "" {
+					fmt.Println("⚠️ " + w)
+				}
+			}
+			time.Sleep(time.Hour)
+		}
+	}()
+	s.mu.Lock()
+	if v := s.verifyLedger(); v["ok"] != true {
+		fmt.Println("⚠️ ตรวจพบว่าไฟล์บันทึกเวลาถูกแก้ไขนอกโปรแกรม — ดูรายละเอียดที่หน้าเจ้าของร้าน > ตั้งค่า")
+	}
+	s.mu.Unlock()
 
 	urls := lanURLs(port)
 	phone := "(ไม่พบ Wi-Fi — ต่อ Wi-Fi ร้านก่อน)"
@@ -1548,13 +1514,11 @@ func (s *Store) apiUndo(w http.ResponseWriter, r *http.Request) (map[string]any,
 		if p.Channel == "phone" || nowMS()-p.TS > 3*60000 {
 			return nil, uerr("ยกเลิกรายการนี้ไม่ได้แล้ว", "BAD")
 		}
-		s.punches = append(s.punches[:i:i], s.punches[i+1:]...)
-		if err := s.rewritePunches(); err != nil {
+		// ไม่ลบจริง: บันทึกรายการ "ยกเลิก" ต่อท้ายสมุด (รูปเก็บไว้เป็นหลักฐาน)
+		if err := s.appendPunch(Punch{TS: nowMS(), ID: p.ID, Name: p.Name, Kind: "void", RefTS: p.TS, By: "kiosk", Reason: "กด \"ไม่ใช่ฉัน / ยกเลิก\" ที่หน้าจอร้าน"}); err != nil {
 			return nil, err
 		}
-		if p.Photo != "" {
-			_ = os.Remove(filepath.Join(s.photoDir(), filepath.FromSlash(p.Photo)))
-		}
+		s.audit("ยกเลิกรายการ", p.Name+" "+typeLabel[p.Type]+" "+tOf(p.TS).Format("02/01 15:04"), "กด ไม่ใช่ฉัน ที่หน้าจอร้าน")
 		feed := s.feed[:0]
 		for _, f := range s.feed {
 			if f.TS != p.TS {

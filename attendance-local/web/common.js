@@ -242,14 +242,39 @@
           '</div>' +
           '<div class="actions">' + actBtn('IN', 'เข้างาน', sug) + actBtn('OUT', 'ออกงาน', sug) + '</div>' +
           '<p class="err">' + esc(msg || '') + '</p>' +
+          (opts.adapter.me ? '<button class="btn ghost" data-me>📋 ดูเวลาของฉันเดือนนี้</button>' : '') +
           '<button class="btn ghost" data-switch>ไม่ใช่ฉัน / เปลี่ยนคน</button>' +
         '</div>';
+      if (opts.adapter.me) $('[data-me]', root).onclick = function () { showMe(showAction); };
       $('[data-photo]', root).onclick = function () {
         takePhoto(opts.webcam).then(function (p) { st.photo = p.full; st.thumb = p.thumb; showAction(); })
           .catch(function (e) { showAction(e.message); });
       };
       $$('[data-type]', root).forEach(function (b) { b.onclick = function () { doPunch(b.getAttribute('data-type')); }; });
       $('[data-switch]', root).onclick = resetUser;
+    }
+
+    // พนักงานดูเวลาของตัวเอง (ชั่วโมง/สาย/ขาด — ไม่แสดงเงิน)
+    function showMe(back) {
+      loading();
+      opts.adapter.me(st.id, st.pin).then(function (r) {
+        var s2 = r.summary;
+        root.innerHTML = '<div class="card"><h2>เวลาของ ' + esc(r.name) + '</h2><p class="muted small" style="margin:0">' + esc(r.label) + '</p>' +
+          '<div class="kpis" style="margin-top:12px">' +
+            '<div class="kpi"><div class="small muted">มาทำงาน</div><b>' + s2.daysWorked + ' วัน</b></div>' +
+            '<div class="kpi"><div class="small muted">ชั่วโมง</div><b>' + s2.hours + '</b></div>' +
+            '<div class="kpi"><div class="small muted">มาสาย</div><b>' + s2.lateCount + ' ครั้ง</b></div>' +
+            '<div class="kpi"><div class="small muted">ขาด</div><b>' + s2.absent + ' วัน</b></div>' +
+            (s2.otH ? '<div class="kpi"><div class="small muted">OT</div><b>' + s2.otH + ' ชม.</b></div>' : '') +
+          '</div>' +
+          (r.days.length ? '<ul class="recent">' + r.days.map(function (d) {
+            return '<li><span class="nm"><b>' + esc(d.label) + '</b> ' + esc(d.status) + (d.notes.length ? ' · <span class="small" style="color:var(--danger)">' + esc(d.notes.join(' · ')) + '</span>' : '') + '</span>' +
+              '<span class="when">' + esc(d.in || '–') + ' → ' + esc(d.out || '–') + '</span></li>';
+          }).join('') + '</ul>' : '<p class="muted">ยังไม่มีข้อมูลเดือนนี้</p>') +
+          '<p class="small muted">ถ้าเวลาไม่ถูกต้อง แจ้งเจ้าของร้านเพื่อแก้ไข</p>' +
+          '<button class="btn primary" data-back>กลับ</button></div>';
+        $('[data-back]', root).onclick = function () { back(); };
+      }).catch(function (e) { back(e.message); });
     }
 
     function actBtn(type, label, sug) {
@@ -273,7 +298,9 @@
             '<div class="big">' + esc(r.time) + '</div>' +
             '<p class="muted">' + esc(r.name) + ' · ' + esc(r.date) + '</p>' +
             (opts.remember ? '<p class="small muted">ปิดหน้านี้ได้เลย</p>' : '') +
+            (opts.adapter.me ? '<button class="btn ghost" data-me>📋 ดูเวลาของฉันเดือนนี้</button>' : '') +
           '</div>';
+        if (opts.adapter.me) $('[data-me]', root).onclick = function () { showMe(function () { showAction(); }); };
         if (opts.onDone) opts.onDone(r);
       }).catch(function (e) {
         if (e.code === 'PIN') { store.del('att_me'); st.pin = ''; return showLogin(e.message); }

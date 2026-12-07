@@ -27,7 +27,8 @@
           adapter: {
             employees: function () { return A.api('/api/employees'); },
             login: function (id, pin) { return A.api('/api/login', { id: id, pin: pin, device: A.deviceInfo() }); },
-            punch: function (req) { req.device = A.deviceInfo(); return A.api('/api/punch', req); }
+            punch: function (req) { req.device = A.deviceInfo(); return A.api('/api/punch', req); },
+            me: function (id, pin) { return A.api('/api/me', { id: id, pin: pin }); }
           }
         });
       }).catch(function (e) {

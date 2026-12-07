@@ -144,7 +144,7 @@ ul.recent .when { color: var(--muted); font-variant-numeric: tabular-nums; white
 .overlay .close { position: absolute; top: 10px; right: 10px; width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--soft); font-size: 22px; cursor: pointer; z-index: 1; }
 
 /* เจ้าของร้าน */
-main.admin { max-width: 1100px; margin: 0 auto; padding: 12px 16px 60px; }
+main.admin { max-width: 1440px; margin: 0 auto; padding: 12px 16px 60px; }
 .tabs { display: flex; gap: 6px; overflow-x: auto; padding: 4px 0 14px; position: sticky; top: 0; background: var(--bg); z-index: 3; }
 .tabs button { border: 1px solid var(--line); background: var(--card); border-radius: 99px; padding: 9px 16px; font-weight: 600; white-space: nowrap; cursor: pointer; font-size: 15px; }
 .tabs button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
@@ -179,8 +179,8 @@ main.admin { max-width: 1100px; margin: 0 auto; padding: 12px 16px 60px; }
 .empty { color: var(--muted); padding: 30px 0; text-align: center; }
 
 .tablewrap { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
-table { border-collapse: collapse; width: 100%; font-size: 15px; }
-th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { padding: 8px 9px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { background: var(--soft); font-size: 14px; color: var(--muted); font-weight: 600; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tr.total td { font-weight: 700; background: var(--soft); }
@@ -219,10 +219,35 @@ table.edit td { padding: 6px 8px; }
 .enroll .live { margin-top: 12px; }
 .enroll .prog { font-size: 18px; font-weight: 700; margin-top: 10px; }
 
+/* ไทม์ชีท */
+.minput { padding: 9px 10px; border: 1.5px solid var(--line); border-radius: 8px; background: #fff; font-size: 15px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin: 6px 0 14px; }
+.kpi { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.kpi b { font-size: 18px; font-variant-numeric: tabular-nums; }
+table.ts td { vertical-align: top; }
+table.ts tr.future td { color: #b5afa3; }
+table.ts tr.hol td:first-child { box-shadow: inset 4px 0 0 #8a63d2; }
+td.warnish { color: var(--danger); white-space: normal; min-width: 160px; }
+td.wrap { white-space: normal; min-width: 200px; }
+.st { display: inline-block; border-radius: 6px; padding: 1px 8px; font-size: 13px; font-weight: 600; background: var(--soft); color: var(--muted); white-space: nowrap; }
+.st-PRESENT, .st-WORKING { background: var(--in-soft); color: var(--in); }
+.st-LATE { background: #fff0d6; color: #9a5b00; }
+.st-ABSENT, .st-INCOMPLETE { background: var(--danger-soft); color: var(--danger); }
+.st-LEAVE { background: #e3edfb; color: #2a5ca8; }
+.st-HOLIDAY, .st-HOLIDAY_WORK, .st-DAYOFF_WORK { background: #efe6fb; color: #6a3fb5; }
+tr.detail td { background: #fbfaf6; }
+.editor { display: grid; gap: 14px; padding: 6px 2px; white-space: normal; }
+.plist { list-style: none; padding: 0; margin: 6px 0 0; display: grid; gap: 6px; }
+.plist li.voided { text-decoration: line-through; opacity: .55; }
+.sign { margin-top: 26px; line-height: 2.2; }
+.tag.IN { background: var(--in-soft); color: var(--in); }
+
 @media (max-width: 820px) { main.kiosk { grid-template-columns: 1fr; } }
 
 @media print {
-  body { background: #fff; }
+  body { background: #fff; font-size: 12px; }
+  .tablewrap { box-shadow: none; border: 0; overflow: visible; }
+  table.ts th, table.ts td { padding: 4px 6px; font-size: 11px; }
   body * { visibility: hidden; }
   .printable, .printable * { visibility: visible; }
   .printable { position: absolute; left: 0; top: 0; width: 100%; box-shadow: none; border: 0; }

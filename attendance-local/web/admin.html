@@ -69,17 +69,25 @@
       };
     }
 
-    var TABS = [['day', '📷 ตรวจรูปรายวัน'], ['emps', '👥 พนักงาน'], ['pay', '💰 สรุปเงินเดือน'], ['set', '⚙️ ตั้งค่า & QR']];
+    var TABS = [['day', '📷 ตรวจรูป'], ['ts', '🧾 ไทม์ชีท'], ['pay', '💰 เงินเดือน'], ['sched', '🗓️ กะ & ตารางงาน'],
+      ['emps', '👥 พนักงาน'], ['set', '⚙️ ตั้งค่า & QR'], ['audit', '🛡️ ตรวจสอบ']];
+    var tsEmp = '', tsMonth = '';
 
     function shell() {
       app.innerHTML = A.header(shopName) +
         '<main class="admin"><div class="tabs">' +
         TABS.map(function (t) { return '<button data-tab="' + t[0] + '"' + (t[0] === tab ? ' class="on"' : '') + '>' + t[1] + '</button>'; }).join('') +
-        '</div>' + (banner ? '<div class="banner">' + esc(banner) + '</div>' : '') + '<div id="body"><div class="spinner"></div></div></main>' +
+        '</div><div data-warn></div>' + (banner ? '<div class="banner">' + esc(banner) + '</div>' : '') + '<div id="body"><div class="spinner"></div></div></main>' +
         '<div class="foot"><a href="/kiosk">เปิดหน้าจอร้าน</a></div>';
       A.tickClock();
       $$('[data-tab]').forEach(function (b) { b.onclick = function () { tab = b.getAttribute('data-tab'); banner = ''; shell(); }; });
-      ({ day: dayTab, emps: empTab, pay: payTab, set: setTab })[tab]('');
+      ({ day: dayTab, ts: tsTab, pay: payTab, sched: schedTab, emps: empTab, set: setTab, audit: auditTab })[tab]('');
+      A.api('/api/admin/integrity').then(function (r) {
+        var w = [];
+        if (r.clockWarning) w.push('⏰ ' + r.clockWarning);
+        if (!r.ledger.ok) w.push('🛡️ ตรวจพบว่าไฟล์บันทึกเวลาถูกแก้ไขนอกโปรแกรม — ดูแท็บ "ตรวจสอบ"');
+        $('[data-warn]').innerHTML = w.map(function (x) { return '<div class="banner warn">' + esc(x) + '</div>'; }).join('');
+      }).catch(function () {});
     }
 
     function fail(e) {
@@ -149,14 +157,15 @@
     }
     function drawEmps(list, msg, ok) {
       $('#body').innerHTML =
-        '<p class="muted small" style="margin-top:0">ใส่ชื่อพนักงาน + PIN (ตัวเลข 4–8 หลัก ให้พนักงานจำไว้คนละรหัส) · เวลาเริ่มงานใช้คิดมาสาย · ค่าแรง/วันใช้คิดเงินเดือน · เอาติ๊ก "ทำงานอยู่" ออกเมื่อพนักงานลาออก (ประวัติยังอยู่)</p>' +
-        '<div class="tablewrap"><table class="edit"><thead><tr><th>รหัส</th><th>ชื่อ</th><th>PIN</th><th>เวลาเริ่มงาน</th><th>ค่าแรง/วัน (บาท)</th><th>ทำงานอยู่</th><th>สแกนหน้า</th></tr></thead><tbody>' +
+        '<p class="muted small" style="margin-top:0">ใส่ชื่อพนักงาน + PIN (ตัวเลข 4–8 หลัก คนละรหัส) · <b>ค่าจ้าง</b> = บาท/วัน (รายวัน) หรือ บาท/เดือน (รายเดือน) · *เริ่มงาน ใช้คิดสายเฉพาะคนที่ยังไม่ได้ตั้ง "ตารางงาน" · เอาติ๊ก "ทำงานอยู่" ออกเมื่อลาออก (ประวัติยังอยู่)</p>' +
+        '<div class="tablewrap"><table class="edit"><thead><tr><th>รหัส</th><th>ชื่อ</th><th>PIN</th><th>จ่ายแบบ</th><th>ค่าจ้าง (บาท)</th><th>เริ่มงาน*</th><th>ทำงานอยู่</th><th>สแกนหน้า</th></tr></thead><tbody>' +
         list.map(function (e, i) {
           return '<tr data-i="' + i + '"><td><input name="id" value="' + esc(e.id) + '" style="max-width:90px"></td>' +
             '<td><input name="name" value="' + esc(e.name) + '"></td>' +
             '<td><input name="pin" value="' + esc(e.pin) + '" inputmode="numeric" style="max-width:110px"></td>' +
-            '<td><input name="start" value="' + esc(e.start) + '" placeholder="16:00" style="max-width:100px"></td>' +
+            '<td><select name="payType" style="padding:9px;border:1.5px solid var(--line);border-radius:8px"><option value="daily">รายวัน</option><option value="monthly"' + (e.payType === 'monthly' ? ' selected' : '') + '>รายเดือน</option></select></td>' +
             '<td><input name="rate" value="' + (e.rate || '') + '" inputmode="decimal" placeholder="450" style="max-width:110px"></td>' +
+            '<td><input name="start" value="' + esc(e.start) + '" placeholder="16:00" style="max-width:90px"></td>' +
             '<td><input type="checkbox" name="active"' + (e.active ? ' checked' : '') + '></td>' +
             '<td style="white-space:nowrap">' + (faceCounts[e.id]
               ? '<span class="tag">✓ ' + faceCounts[e.id] + ' ภาพ</span> <button class="btn small" type="button" data-face="' + i + '">ถ่ายใหม่</button> <button class="btn small" type="button" data-unface="' + i + '">ลบ</button>'
@@ -168,7 +177,7 @@
       function read() {
         return $$('tbody tr').map(function (tr) {
           var g = function (n) { return $('[name=' + n + ']', tr); };
-          return { id: g('id').value, name: g('name').value, pin: g('pin').value, start: g('start').value,
+          return { id: g('id').value, name: g('name').value, pin: g('pin').value, start: g('start').value, payType: g('payType').value,
             rate: Number(g('rate').value.replace(/,/g, '')) || 0, active: g('active').checked };
         });
       }
@@ -314,34 +323,271 @@
       });
     }
 
-    // ───── สรุปเงินเดือน ─────
-    function money(n) { return Number(n || 0).toLocaleString('th-TH', { maximumFractionDigits: 2 }); }
+    // ───── เงินเดือน ─────
+    function money(n) { return Number(n || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    function num(n) { return Number(n || 0).toLocaleString('th-TH', { maximumFractionDigits: 2 }); }
+    var PAYTYPE = { daily: 'รายวัน', monthly: 'รายเดือน' };
+
+    function lockBar(month, locked, lockedAt, reload) {
+      var html = '<div class="rowbtns noprint" style="margin:0 0 12px;align-items:center">' +
+        (locked ? '<span class="tag">🔒 ปิดงวดแล้ว ' + esc(lockedAt) + '</span><button class="btn small" data-unlock>ปลดล็อก</button>'
+                : '<span class="muted small">ตรวจครบแล้วกด "ปิดงวด" เพื่อล็อกข้อมูลเดือนนี้ไม่ให้แก้</span><button class="btn small" data-lock>🔒 ปิดงวดเดือนนี้</button>') + '</div>';
+      setTimeout(function () {
+        var l = $('[data-lock]'), u = $('[data-unlock]');
+        if (l) l.onclick = function () {
+          if (!confirm('ปิดงวด ' + month + '? หลังปิดจะแก้ไขข้อมูลเดือนนี้ไม่ได้จนกว่าจะปลดล็อก')) return;
+          A.api('/api/admin/lock', { month: month, lock: true }).then(reload).catch(fail);
+        };
+        if (u) u.onclick = function () {
+          var why = prompt('เหตุผลที่ปลดล็อก (จะถูกบันทึกในประวัติ)');
+          if (why) A.api('/api/admin/lock', { month: month, lock: false, reason: why }).then(reload).catch(function (e) { alert(e.message); });
+        };
+      }, 0);
+      return html;
+    }
+
     function payTab(month) {
-      A.api('/api/admin/summary?m=' + encodeURIComponent(month || '')).then(function (r) {
+      A.api('/api/admin/payroll?m=' + encodeURIComponent(month || tsMonth || '')).then(function (r) {
+        tsMonth = r.month;
+        var tot = function (k) { return r.rows.reduce(function (s, p) { return s + (p.pay[k] || 0); }, 0); };
         $('#body').innerHTML =
-          '<div class="rowbtns" style="margin:0 0 14px;align-items:center"><b>เดือน</b> <input type="month" value="' + esc(r.month) + '" data-month style="padding:8px;border:1.5px solid var(--line);border-radius:8px">' +
+          '<div class="rowbtns" style="margin:0 0 12px;align-items:center"><b>งวด</b> <input type="month" value="' + esc(r.month) + '" data-month class="minput">' +
           '<a class="btn small green" href="/api/admin/export.xlsx?m=' + encodeURIComponent(r.month) + '">⬇️ ดาวน์โหลด Excel</a></div>' +
-          '<div class="sec"><h2>สรุป ' + esc(r.label) + '</h2><span class="count">ค่าแรงรวม ' + money(r.totalPay) + ' บาท</span></div>' +
-          (r.totals.length ? '<div class="tablewrap"><table><thead><tr><th>ชื่อ</th><th class="num">วันทำงาน</th><th class="num">ชั่วโมงรวม</th><th class="num">มาสาย (ครั้ง/นาที)</th><th class="num">ลงเวลาไม่ครบ</th><th class="num">ค่าแรง/วัน</th><th class="num">ค่าแรงรวม</th></tr></thead><tbody>' +
-            r.totals.map(function (t) {
-              return '<tr><td>' + esc(t.Name) + '</td><td class="num">' + t.Days + '</td><td class="num">' + money(t.Hours) + '</td>' +
-                '<td class="num">' + t.LateCount + ' / ' + t.Late + '</td><td class="num">' + t.Missing + '</td>' +
-                '<td class="num">' + money(t.Rate) + '</td><td class="num">' + money(t.Pay) + '</td></tr>';
-            }).join('') + '<tr class="total"><td>รวม</td><td></td><td></td><td></td><td></td><td></td><td class="num">' + money(r.totalPay) + '</td></tr></tbody></table></div>'
-            : '<div class="empty">ยังไม่มีการลงเวลาในเดือนนี้</div>') +
-          '<p class="muted small">ค่าแรงรวม = วันทำงาน × ค่าแรง/วัน (ยังไม่รวมโอที ทิป หรือหักมาสาย) · "ลงเวลาไม่ครบ" ให้เช็กกับพนักงานก่อนจ่าย</p>' +
-          (r.flagged.length ? '<div class="sec warn"><h2>⚠️ รายการน่าสงสัย</h2><span class="count">' + r.flagged.length + ' รายการ</span></div>' +
-            '<div class="tablewrap"><table><thead><tr><th>วันที่</th><th>เวลา</th><th>ชื่อ</th><th>ประเภท</th><th>เรื่อง</th></tr></thead><tbody>' +
-            r.flagged.map(function (f) { return '<tr><td>' + esc(f.date) + '</td><td>' + esc(f.time) + '</td><td>' + esc(f.name) + '</td><td>' + esc(f.label) + '</td><td class="warn">' + esc(f.flags) + '</td></tr>'; }).join('') +
-            '</tbody></table></div>' : '') +
-          '<div class="sec"><h2>รายละเอียดรายวัน</h2></div>' +
-          (r.rows.length ? '<div class="tablewrap"><table><thead><tr><th>วันที่</th><th>ชื่อ</th><th>เข้า</th><th>ออก</th><th class="num">ชั่วโมง</th><th class="num">สาย (นาที)</th><th>หมายเหตุ</th></tr></thead><tbody>' +
-            r.rows.map(function (x) {
-              return '<tr><td>' + esc(x.Date) + '</td><td>' + esc(x.Name) + '</td><td>' + esc(x.In) + '</td><td>' + esc(x.Out) + '</td>' +
-                '<td class="num">' + (x.HasHours ? money(x.Hours) : '') + '</td><td class="num">' + (x.Late || '') + '</td>' +
-                '<td class="' + (x.Note && x.Note !== 'ยังทำงานอยู่' ? 'warn' : '') + '">' + esc(x.Note) + '</td></tr>';
-            }).join('') + '</tbody></table></div>' : '<div class="empty">—</div>');
+          lockBar(r.month, r.locked, r.lockedAt, function () { payTab(r.month); }) +
+          '<div class="sec"><h2>เงินเดือน ' + esc(r.label) + '</h2><span class="count">รวมจ่าย ' + money(r.total) + ' บาท</span></div>' +
+          (r.rows.length ? '<div class="tablewrap"><table><thead><tr><th>ชื่อ</th><th class="num">ค่าจ้าง</th><th class="num">วันทำงาน</th><th class="num">ชม.</th>' +
+            '<th class="num">สาย</th><th class="num">ขาด</th><th class="num">ลา (ได้/ไม่ได้เงิน)</th><th class="num">OT ชม.</th>' +
+            '<th class="num">ค่าแรงปกติ</th><th class="num">วันหยุด+ลา</th><th class="num">ค่า OT</th><th class="num">ทำงานวันหยุด</th><th class="num">หัก</th><th class="num">รวมจ่าย</th></tr></thead><tbody>' +
+            r.rows.map(function (p) {
+              return '<tr><td><a href="#" data-ts="' + esc(p.empId) + '">' + esc(p.name) + '</a>' + (p.incomplete ? ' <span class="st st-INCOMPLETE">ไม่ครบ ' + p.incomplete + '</span>' : '') + '</td>' +
+                '<td class="num">' + num(p.rate) + '<div class="small muted">' + PAYTYPE[p.payType] + '</div></td><td class="num">' + p.daysWorked + '</td><td class="num">' + num(p.workedH) + '</td>' +
+                '<td class="num">' + p.lateCount + ' / ' + p.lateMin + 'น.</td><td class="num">' + p.absent + '</td><td class="num">' + p.paidLeave + ' / ' + p.unpaidLeave + '</td>' +
+                '<td class="num">' + num(p.otH) + (p.otPendingH ? ' <span class="st st-LATE">+' + num(p.otPendingH) + ' รอ</span>' : '') + '</td>' +
+                '<td class="num">' + money(p.pay.base) + '</td><td class="num">' + money((p.pay.holiday || 0) + (p.pay.leave || 0)) + '</td><td class="num">' + money(p.pay.ot) + '</td>' +
+                '<td class="num">' + money((p.pay.holidayWork || 0) + (p.pay.dayOff || 0)) + '</td><td class="num">' + (p.pay.deduct ? '−' + money(p.pay.deduct) : '-') + '</td>' +
+                '<td class="num"><b>' + money(p.total) + '</b></td></tr>';
+            }).join('') +
+            '<tr class="total"><td>รวม</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="num">' + money(tot('base')) + '</td>' +
+            '<td class="num">' + money(tot('holiday') + tot('leave')) + '</td><td class="num">' + money(tot('ot')) + '</td><td class="num">' + money(tot('holidayWork') + tot('dayOff')) + '</td>' +
+            '<td class="num">' + money(tot('deduct')) + '</td><td class="num">' + money(r.total) + '</td></tr></tbody></table></div>'
+            : '<div class="empty">ยังไม่มีข้อมูลในงวดนี้</div>') +
+          '<div class="card small muted" style="margin-top:14px;line-height:1.7"><b>วิธีคิด (ตาม พ.ร.บ.คุ้มครองแรงงาน ปรับได้ที่แท็บ "กะ & ตารางงาน")</b><br>' +
+          '• รายวัน: วันทำงาน × ค่าจ้าง + ค่าจ้างวันหยุดนักขัตฤกษ์ (ม.56) + ลาป่วย/ลากิจ/พักร้อนในสิทธิ์ (ม.57, 57/1, 30) · ค่าจ้างรายชั่วโมง = ค่าจ้าง ÷ ' + r.rules.hoursPerDay + '<br>' +
+          '• รายเดือน: เงินเดือนเต็ม − วันขาด/ลาไม่ได้ค่าจ้าง × (เงินเดือน ÷ 30)<br>' +
+          '• OT วันทำงาน ' + r.rules.otRate + ' เท่า (ม.61) · ทำงานวันหยุดนักขัตฤกษ์เพิ่ม ' + r.rules.holidayRate + ' เท่า (ม.62) · ลูกจ้างรายวันทำงานวันหยุดประจำสัปดาห์ ' + r.rules.dayOffRate + ' เท่า · OT ในวันหยุด ' + r.rules.holidayOTRate + ' เท่า (ม.63)<br>' +
+          '• ยังไม่รวม: ทิป, เบี้ยเลี้ยง, ประกันสังคม, ภาษี — ตรวจกับนักบัญชีก่อนจ่ายจริง</div>';
         $('[data-month]').onchange = function (ev) { if (ev.target.value) payTab(ev.target.value); };
+        $$('[data-ts]').forEach(function (a) { a.onclick = function (ev) { ev.preventDefault(); tsEmp = a.getAttribute('data-ts'); tab = 'ts'; shell(); }; });
+      }).catch(fail);
+    }
+
+    // ───── ไทม์ชีท ─────
+    var PLAN_OPTS = [['DEFAULT', 'ตามตารางประจำสัปดาห์'], ['OFF', 'วันหยุด'], ['leave:sick', 'ลาป่วย'], ['leave:personal', 'ลากิจ'],
+      ['leave:annual', 'ลาพักร้อน'], ['leave:unpaid', 'ลาไม่รับค่าจ้าง']];
+    var CH = { phone: '📱 มือถือ', kiosk: '🖥️ PIN ที่ร้าน', face: '🙂 สแกนหน้า', manual: '✍️ เพิ่มโดยเจ้าของร้าน' };
+    function mins(m) { return m ? m : ''; }
+    function hrs(m) { return m ? num(m / 60) : ''; }
+
+    function tsTab() {
+      Promise.all([A.api('/api/admin/employees'), A.api('/api/admin/timesheet?emp=' + encodeURIComponent(tsEmp) + '&m=' + encodeURIComponent(tsMonth))]).then(function (res) {
+        var emps = res[0].employees, r = res[1];
+        tsEmp = r.employee.id; tsMonth = r.month;
+        var p = r.pay;
+        $('#body').innerHTML =
+          '<div class="rowbtns noprint" style="margin:0 0 12px;align-items:center">' +
+            '<select data-emp class="minput">' + emps.map(function (e) { return '<option value="' + esc(e.id) + '"' + (e.id === tsEmp ? ' selected' : '') + '>' + esc(e.name) + (e.active ? '' : ' (ลาออก)') + '</option>'; }).join('') + '</select>' +
+            '<input type="month" value="' + esc(r.month) + '" data-month class="minput">' +
+            '<button class="btn small" data-print>🖨️ พิมพ์ไทม์ชีท</button></div>' +
+          lockBar(r.month, r.locked, r.lockedAt, tsTab) +
+          '<div class="printable">' +
+          '<div class="sec"><h2>ไทม์ชีท ' + esc(r.employee.name) + ' · ' + esc(r.label) + '</h2><span class="count">' + PAYTYPE[r.employee.payType] + ' ' + num(r.employee.rate) + ' บาท</span></div>' +
+          '<div class="kpis">' +
+            kpi('วันทำงาน', p.daysWorked) + kpi('ชั่วโมงทำงาน', num(p.workedH)) + kpi('มาสาย', p.lateCount + ' ครั้ง · ' + p.lateMin + ' นาที') +
+            kpi('ขาดงาน', p.absent + ' วัน') + kpi('ลา', (p.paidLeave + p.unpaidLeave) + ' วัน') + kpi('OT', num(p.otH) + ' ชม.' + (p.otPendingH ? ' (+' + num(p.otPendingH) + ' รอ)' : '')) +
+            kpi('ค่าจ้างงวดนี้', money(p.total) + ' ฿') +
+          '</div>' +
+          '<div class="tablewrap"><table class="ts"><thead><tr><th>วันที่</th><th>แผน</th><th>เข้า</th><th>ออก</th><th class="num">ชม.</th><th class="num">สาย</th><th class="num">กลับก่อน</th><th class="num">OT</th><th>สถานะ</th><th>หมายเหตุ</th><th class="noprint"></th></tr></thead><tbody>' +
+          r.rows.map(function (d, i) {
+            var ot = d.otMin + d.holidayOTMin + d.dayOffOTMin;
+            return '<tr class="' + (d.status === 'FUTURE' ? 'future' : '') + (d.holiday ? ' hol' : '') + '">' +
+              '<td><b>' + esc(d.label) + '</b>' + (d.holiday ? '<div class="small muted">' + esc(d.holiday) + '</div>' : '') + '</td>' +
+              '<td class="small">' + esc(d.planLabel) + (d.planCustom ? ' ✎' : '') + '</td>' +
+              '<td>' + esc(d.in) + '</td><td>' + esc(d.out) + '</td><td class="num">' + hrs(d.workedMin) + '</td>' +
+              '<td class="num">' + mins(d.lateMin) + '</td><td class="num">' + mins(d.earlyMin) + '</td><td class="num">' + hrs(ot) + (d.otPending ? ' <span class="st st-LATE">รอ ' + hrs(d.otPending) + '</span>' : '') + '</td>' +
+              '<td>' + (d.statusLabel ? '<span class="st st-' + d.status + '">' + esc(d.statusLabel) + '</span>' : '') + (d.edited ? ' <span class="small muted" title="มีการแก้ไข">✎แก้ไข</span>' : '') + '</td>' +
+              '<td class="small warnish">' + esc(d.notes.join(' · ')) + '</td>' +
+              '<td class="noprint"><button class="btn small" data-day="' + i + '">แก้</button></td></tr>' +
+              '<tr class="detail hidden noprint" data-detail="' + i + '"><td colspan="11"></td></tr>';
+          }).join('') +
+          '</tbody></table></div>' +
+          '<div class="sign">ลงชื่อพนักงาน ........................................ &nbsp;&nbsp;&nbsp; ลงชื่อผู้อนุมัติ ........................................<br>' +
+          '<span class="small muted">พิมพ์จากระบบลงเวลา ' + esc(shopName) + ' · ✎ = มีการแก้ไขโดยเจ้าของร้าน (ดูเหตุผลได้ในแท็บตรวจสอบ)</span></div>' +
+          '</div>';
+        $('[data-emp]').onchange = function (ev) { tsEmp = ev.target.value; tsTab(); };
+        $('[data-month]').onchange = function (ev) { if (ev.target.value) { tsMonth = ev.target.value; tsTab(); } };
+        $('[data-print]').onclick = function () { window.print(); };
+        $$('[data-day]').forEach(function (b) {
+          b.onclick = function () {
+            var i = Number(b.getAttribute('data-day')), tr = $('[data-detail="' + i + '"]');
+            if (!tr.classList.contains('hidden')) { tr.classList.add('hidden'); return; }
+            $$('tr.detail').forEach(function (x) { x.classList.add('hidden'); });
+            tr.classList.remove('hidden');
+            dayEditor($('td', tr), r, r.rows[i]);
+          };
+        });
+      }).catch(fail);
+    }
+    function kpi(label, val) { return '<div class="kpi"><div class="small muted">' + esc(label) + '</div><b>' + esc(val) + '</b></div>'; }
+
+    function dayEditor(td, r, d) {
+      if (r.locked) { td.innerHTML = '<div class="banner">🔒 เดือนนี้ปิดงวดแล้ว — ปลดล็อกก่อนจึงแก้ได้</div>'; return; }
+      var planCur = d.leave ? 'leave:' + d.leave : (d.planCustom ? d.plan : 'DEFAULT');
+      var opts = PLAN_OPTS.slice(0, 2).concat(r.shifts.map(function (s2) { return [s2.id, s2.label]; })).concat(PLAN_OPTS.slice(2));
+      td.innerHTML = '<div class="editor">' +
+        '<div><b>แผนของวันนี้</b><div class="rowbtns" style="margin-top:6px">' +
+          '<select data-plan class="minput">' + opts.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (o[0] === planCur ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select>' +
+          '<input data-planwhy class="minput" placeholder="เหตุผล (ไม่บังคับ)"><button class="btn small green" data-saveplan>บันทึก</button></div></div>' +
+        '<div><b>รายการลงเวลา</b>' + (d.punches.length ? '<ul class="plist">' + d.punches.map(function (p) {
+          return '<li class="' + (p.voided ? 'voided' : '') + '"><span class="tag ' + p.type + '">' + esc(p.label) + '</span> <b>' + esc(p.time) + '</b> ' +
+            '<span class="small muted">' + esc(CH[p.channel] || p.channel) + (p.reason ? ' · เหตุผล: ' + esc(p.reason) : '') + (p.flags ? ' · ' + esc(p.flags) : '') + '</span>' +
+            (p.photo ? ' <a href="' + esc(p.photo) + '" target="_blank" class="small">รูป</a>' : '') +
+            (p.voided ? ' <span class="small">(ยกเลิกแล้ว)</span>' : ' <button class="btn small" data-void="' + p.ts + '">ยกเลิก</button>') + '</li>';
+        }).join('') + '</ul>' : '<div class="small muted">ไม่มี</div>') + '</div>' +
+        '<div><b>เพิ่มเวลาที่ลืมลง</b><div class="rowbtns" style="margin-top:6px">' +
+          '<select data-ptype class="minput"><option value="IN">เข้างาน</option><option value="OUT">ออกงาน</option></select>' +
+          '<input type="time" data-ptime class="minput"><input data-pwhy class="minput" placeholder="เหตุผล (บังคับ) เช่น ลืมกด หัวหน้ายืนยัน">' +
+          '<button class="btn small green" data-addp>เพิ่ม</button></div>' +
+          '<div class="small muted">เวลา 00:00–05:59 นับเป็นหลังเที่ยงคืนของกะวันนี้</div></div>' +
+        ((d.otPending || (!r.otAuto && d.otMin)) ? '<div><b>OT</b> <button class="btn small ' + (d.otPending ? 'green' : '') + '" data-ot="' + (d.otPending ? 1 : 0) + '">' +
+          (d.otPending ? 'อนุมัติ OT ' + hrs(d.otPending) + ' ชม.' : 'ยกเลิกอนุมัติ OT') + '</button></div>' : '') +
+        '<p class="err" data-err></p></div>';
+      var err = $('[data-err]', td);
+      function done() { tsTab(); }
+      function bad(e) { err.textContent = e.message; }
+      $('[data-saveplan]', td).onclick = function () {
+        A.api('/api/admin/dayplan', { empId: r.employee.id, date: d.date, plan: $('[data-plan]', td).value, reason: $('[data-planwhy]', td).value }).then(done).catch(bad);
+      };
+      $('[data-addp]', td).onclick = function () {
+        A.api('/api/admin/punch-add', { empId: r.employee.id, date: d.date, time: $('[data-ptime]', td).value, type: $('[data-ptype]', td).value, reason: $('[data-pwhy]', td).value }).then(done).catch(bad);
+      };
+      $$('[data-void]', td).forEach(function (b) {
+        b.onclick = function () {
+          var why = prompt('เหตุผลที่ยกเลิกรายการนี้ (บังคับ — จะเก็บไว้ในประวัติ รายการเดิมไม่ถูกลบ)');
+          if (why) A.api('/api/admin/punch-void', { empId: r.employee.id, ts: Number(b.getAttribute('data-void')), reason: why }).then(done).catch(bad);
+        };
+      });
+      var otb = $('[data-ot]', td);
+      if (otb) otb.onclick = function () { A.api('/api/admin/ot', { empId: r.employee.id, date: d.date, approve: otb.getAttribute('data-ot') === '1' }).then(done).catch(bad); };
+    }
+
+    // ───── กะ & ตารางงาน & กติกา ─────
+    function schedTab(msg) {
+      A.api('/api/admin/schedule').then(function (r) {
+        var R = r.rules;
+        var shiftOpts = function (cur) {
+          return '<option value="">—</option><option value="OFF"' + (cur === 'OFF' ? ' selected' : '') + '>หยุด</option>' +
+            r.shifts.map(function (s2) { return '<option value="' + esc(s2.id) + '"' + (cur === s2.id ? ' selected' : '') + '>' + esc(s2.name) + '</option>'; }).join('');
+        };
+        var DAYS = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสฯ', 'ศุกร์', 'เสาร์'];
+        $('#body').innerHTML = (msg ? '<p class="okmsg">' + esc(msg) + '</p>' : '') +
+          '<div class="card"><h2>กะทำงาน</h2><p class="small muted" style="margin:0 0 10px">เวลาเลิกน้อยกว่าเวลาเริ่ม = เลิกหลังเที่ยงคืน · เวลาพักไม่นับเป็นเวลาทำงาน (หักเมื่อทำงานเกิน 5 ชม.)</p>' +
+          '<div class="tablewrap"><table class="edit" data-shifts><thead><tr><th>ชื่อกะ</th><th>เริ่ม</th><th>เลิก</th><th>พัก (นาที)</th><th>ทำงานจริง</th></tr></thead><tbody>' +
+          r.shifts.map(shiftRow).join('') + '</tbody></table></div>' +
+          '<div class="rowbtns"><button class="btn small" data-addshift>＋ เพิ่มกะ</button><button class="btn small green" data-saveshifts>💾 บันทึกกะ</button></div></div>' +
+
+          '<div class="card" style="margin-top:16px"><h2>ตารางงานประจำสัปดาห์</h2><p class="small muted" style="margin:0 0 10px">เลือกกะของแต่ละวัน · "หยุด" = วันหยุดประจำสัปดาห์ · ปล่อย "—" ทั้งแถว = ไม่ใช้ตาราง (ไม่คิดขาดงาน/กลับก่อน) · แก้เฉพาะวันได้ในแท็บไทม์ชีท</p>' +
+          '<div class="tablewrap"><table class="edit" data-week><thead><tr><th>พนักงาน</th>' + DAYS.map(function (d) { return '<th>' + d + '</th>'; }).join('') + '</tr></thead><tbody>' +
+          r.employees.map(function (e) {
+            return '<tr data-id="' + esc(e.id) + '"><td><b>' + esc(e.name) + '</b></td>' + e.schedule.map(function (v) { return '<td><select class="minput">' + shiftOpts(v) + '</select></td>'; }).join('') + '</tr>';
+          }).join('') + '</tbody></table></div>' +
+          '<div class="rowbtns"><button class="btn small" data-fillall>ใช้กะแรกทุกวัน หยุดจันทร์ (ทุกคน)</button><button class="btn small green" data-saveweek>💾 บันทึกตาราง</button></div></div>' +
+
+          '<div class="settings" style="margin-top:16px"><form class="card" data-rules><h2>กติกาคำนวณ</h2>' +
+            field('graceMin', 'มาสายไม่เกินกี่นาที ไม่นับว่าสาย', R.graceMin) +
+            field('hoursPerDay', 'เวลาทำงานปกติต่อวัน (ชม.) ใช้คิดค่าจ้างรายชั่วโมง', R.hoursPerDay) +
+            field('otMinMin', 'ทำเกินเวลากะกี่นาที จึงเริ่มนับ OT', R.otMinMin) +
+            field('otRoundMin', 'ปัด OT ลงทีละกี่นาที', R.otRoundMin) +
+            check('otAuto', 'นับ OT อัตโนมัติ (ไม่ติ๊ก = ต้องกดอนุมัติ OT รายวันในไทม์ชีท)', R.otAuto) +
+            field('otRate', 'OT วันทำงาน (เท่า) — กฎหมาย ≥ 1.5', R.otRate) +
+            field('holidayRate', 'ทำงานวันหยุดนักขัตฤกษ์ จ่ายเพิ่ม (เท่า) — กฎหมาย ≥ 1', R.holidayRate) +
+            field('dayOffRate', 'ลูกจ้างรายวันทำงานวันหยุดประจำสัปดาห์ (เท่า) — กฎหมาย ≥ 2', R.dayOffRate) +
+            field('holidayOTRate', 'OT ในวันหยุด (เท่า) — กฎหมาย ≥ 3', R.holidayOTRate) +
+            check('payHolidays', 'จ่ายค่าจ้างวันหยุดนักขัตฤกษ์ให้ลูกจ้างรายวัน (กฎหมายกำหนด)', R.payHolidays) +
+            field('sickPaidDays', 'ลาป่วยได้ค่าจ้าง (วัน/ปี) — กฎหมาย 30', R.sickPaidDays) +
+            field('personalPaidDays', 'ลากิจได้ค่าจ้าง (วัน/ปี) — กฎหมาย 3', R.personalPaidDays) +
+            field('annualPaidDays', 'ลาพักร้อน (วัน/ปี) — กฎหมาย ≥ 6 เมื่อทำงานครบ 1 ปี', R.annualPaidDays) +
+            check('deductLate', 'ไม่จ่ายค่าจ้างช่วงเวลาที่มาสาย/กลับก่อน (ตามสัดส่วน — ห้ามหักเกินเวลาจริง)', R.deductLate) +
+          '</form>' +
+          '<div class="card"><h2>วันหยุดนักขัตฤกษ์</h2><p class="small muted" style="margin:0 0 10px">กฎหมายให้นายจ้างประกาศอย่างน้อย 13 วัน/ปี (รวมวันแรงงาน 1 พ.ค.) · วันพระ (มาฆะ วิสาขะ อาสาฬหะ) เปลี่ยนทุกปี เพิ่มเองได้</p>' +
+            '<div class="tablewrap"><table class="edit" data-hol><thead><tr><th>วันที่</th><th>ชื่อวันหยุด</th><th></th></tr></thead><tbody>' +
+            r.holidays.map(holRow).join('') + '</tbody></table></div>' +
+            '<div class="rowbtns"><button class="btn small" data-addhol>＋ เพิ่มวันหยุด</button></div></div></div>' +
+          '<div class="rowbtns"><button class="btn green" data-saverules style="width:auto">💾 บันทึกกติกาและวันหยุด</button></div><p class="err" data-err></p>';
+
+        function shiftRow(s2) {
+          return '<tr data-sid="' + esc(s2.id || '') + '"><td><input name="name" value="' + esc(s2.name) + '"></td><td><input name="start" type="time" value="' + esc(s2.start) + '"></td>' +
+            '<td><input name="end" type="time" value="' + esc(s2.end) + '"></td><td><input name="breakMin" inputmode="numeric" value="' + (s2.breakMin || 0) + '" style="max-width:90px"></td>' +
+            '<td class="small muted">' + workLen(s2) + '</td></tr>';
+        }
+        function workLen(s2) {
+          var a = toMin(s2.start), b = toMin(s2.end);
+          if (a < 0 || b < 0) return '';
+          var m = (b <= a ? b + 1440 : b) - a - (s2.breakMin || 0);
+          return num(m / 60) + ' ชม.';
+        }
+        function holRow(h) { return '<tr><td><input type="date" name="date" value="' + esc(h.date) + '"></td><td><input name="name" value="' + esc(h.name) + '"></td><td><button class="btn small" type="button" data-delhol>ลบ</button></td></tr>'; }
+        function field(n, label, v) { return '<label class="field">' + esc(label) + '<input name="' + n + '" inputmode="decimal" value="' + esc(v) + '"></label>'; }
+        function check(n, label, v) { return '<label class="check"><input type="checkbox" name="' + n + '"' + (v ? ' checked' : '') + '> ' + esc(label) + '</label>'; }
+        function bindHol() { $$('[data-delhol]').forEach(function (b) { b.onclick = function () { b.closest('tr').remove(); }; }); }
+        bindHol();
+        var err = $('[data-err]');
+
+        $('[data-addshift]').onclick = function () { $('[data-shifts] tbody').insertAdjacentHTML('beforeend', shiftRow({ name: '', start: '16:00', end: '01:00', breakMin: 60 })); };
+        $('[data-saveshifts]').onclick = function () {
+          var list = $$('[data-shifts] tbody tr').map(function (tr) {
+            return { id: tr.getAttribute('data-sid'), name: $('[name=name]', tr).value, start: $('[name=start]', tr).value, end: $('[name=end]', tr).value, breakMin: Number($('[name=breakMin]', tr).value) || 0 };
+          });
+          A.api('/api/admin/shifts', { shifts: list }).then(function () { schedTab('บันทึกกะแล้ว ✅'); }).catch(function (e) { err.textContent = e.message; });
+        };
+        $('[data-fillall]').onclick = function () {
+          if (!r.shifts.length) return alert('สร้างกะก่อน');
+          $$('[data-week] tbody tr').forEach(function (tr) { $$('select', tr).forEach(function (sel, i) { sel.value = i === 1 ? 'OFF' : r.shifts[0].id; }); });
+        };
+        $('[data-saveweek]').onclick = function () {
+          var items = $$('[data-week] tbody tr').map(function (tr) { return { id: tr.getAttribute('data-id'), schedule: $$('select', tr).map(function (x) { return x.value; }) }; });
+          A.api('/api/admin/emp-schedule', { items: items }).then(function () { schedTab('บันทึกตารางงานแล้ว ✅'); }).catch(function (e) { err.textContent = e.message; });
+        };
+        $('[data-addhol]').onclick = function () { $('[data-hol] tbody').insertAdjacentHTML('beforeend', holRow({ date: '', name: '' })); bindHol(); };
+        $('[data-saverules]').onclick = function () {
+          var f = $('[data-rules]'), rules = {};
+          ['graceMin', 'otMinMin', 'otRoundMin', 'sickPaidDays', 'personalPaidDays', 'annualPaidDays'].forEach(function (k) { rules[k] = parseInt(f[k].value, 10) || 0; });
+          ['hoursPerDay', 'otRate', 'holidayRate', 'dayOffRate', 'holidayOTRate'].forEach(function (k) { rules[k] = parseFloat(f[k].value) || 0; });
+          ['otAuto', 'payHolidays', 'deductLate'].forEach(function (k) { rules[k] = f[k].checked; });
+          var hol = $$('[data-hol] tbody tr').map(function (tr) { return { date: $('[name=date]', tr).value, name: $('[name=name]', tr).value }; }).filter(function (h) { return h.date; });
+          A.api('/api/admin/rules', { rules: rules, holidays: hol }).then(function () { schedTab('บันทึกกติกาและวันหยุดแล้ว ✅'); }).catch(function (e) { err.textContent = e.message; });
+        };
+      }).catch(fail);
+    }
+    function toMin(v) { var m = /^(\d{1,2}):(\d{2})/.exec(v || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : -1; }
+
+    // ───── ตรวจสอบ ─────
+    function auditTab() {
+      Promise.all([A.api('/api/admin/integrity'), A.api('/api/admin/audit')]).then(function (res) {
+        var g = res[0], L = g.ledger, items = res[1].items;
+        $('#body').innerHTML =
+          '<div class="settings">' +
+          '<div class="card"><h2>ความถูกต้องของบันทึกเวลา</h2>' +
+            (L.ok ? '<div class="okmsg">✅ ปกติ — ไม่พบการแก้ไขไฟล์นอกโปรแกรม</div>' : '<div class="err">⚠️ ตรวจพบปัญหา:<br>' + L.problems.map(esc).join('<br>') + '</div>') +
+            '<p class="small muted">ทั้งหมด ' + L.total + ' รายการ · มีลายเซ็นดิจิทัล ' + L.signed + (L.legacy ? ' · รายการเก่าก่อนมีลายเซ็น ' + L.legacy : '') + '<br>' +
+            'ทุกรายการลงเวลามีลายเซ็นที่ต่อกันเป็นโซ่ ถ้ามีคนเปิดไฟล์แก้เวลา ลบ หรือแทรกบรรทัดเอง ระบบจะตรวจเจอ · การแก้ไขในโปรแกรมไม่ลบรายการเดิม แต่บันทึกเพิ่มพร้อมเหตุผล</p></div>' +
+          '<div class="card"><h2>นาฬิกาคอม</h2>' +
+            (g.clock.known ? (g.clockWarning ? '<div class="err">' + esc(g.clockWarning) + '</div>' : '<div class="okmsg">✅ ตรงกับเวลาจริง (ต่าง ' + Math.abs(g.clock.offsetSec) + ' วินาที)</div>') +
+              '<p class="small muted">ตรวจกับ ' + esc(g.clock.source) + ' เมื่อ ' + esc(g.clockChecked) + ' · ตรวจซ้ำทุกชั่วโมง</p>'
+              : '<p class="muted">ยังตรวจไม่ได้ (ไม่มีอินเทอร์เน็ต) — ระบบยังเฝ้าดูการตั้งนาฬิกาย้อนหลังอยู่</p>') + '</div></div>' +
+          '<div class="sec"><h2>ประวัติการแก้ไข</h2><span class="count">' + items.length + ' รายการล่าสุด</span></div>' +
+          (items.length ? '<div class="tablewrap"><table><thead><tr><th>เวลา</th><th>การกระทำ</th><th>รายละเอียด</th><th>เหตุผล</th></tr></thead><tbody>' +
+            items.map(function (a) { return '<tr><td>' + esc(a.when) + '</td><td>' + esc(a.action) + '</td><td class="wrap">' + esc(a.detail) + '</td><td class="wrap">' + esc(a.reason) + '</td></tr>'; }).join('') +
+            '</tbody></table></div>' : '<div class="empty">ยังไม่มีการแก้ไข</div>');
       }).catch(fail);
     }
 

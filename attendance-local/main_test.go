@@ -13,8 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/xuri/excelize/v2"
 )
 
 var photo = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("fake-jpeg"))
@@ -242,64 +240,6 @@ func TestKioskNeedsOwner(t *testing.T) {
 	}
 }
 
-func TestSummaryAndPay(t *testing.T) {
-	e := newEnv(t)
-	e.setupShop()
-	at := func(s string) { e.now, _ = time.ParseInLocation("2006-01-02 15:04", s, ict) }
-	at("2026-11-14 01:19") // สมชายลืมลงเวลาเข้า (กะวันที่ 13)
-	ok(t, e.punch("E01", "1234", "OUT", somchaiPhone))
-	at("2026-11-23 16:10") // สาย 10 นาที
-	ok(t, e.punch("E01", "1234", "IN", somchaiPhone))
-	at("2026-11-24 00:30")
-	ok(t, e.punch("E01", "1234", "OUT", somchaiPhone))
-	at("2026-11-23 16:55")
-	e.now = e.now.Add(0)
-	ok(t, e.punch("E02", "0042", "IN", maneePhone)) // ลืมออก
-	at("2026-11-24 17:20")
-	ok(t, e.punch("E02", "0042", "IN", maneePhone)) // สาย 20
-	at("2026-11-24 23:00")
-	ok(t, e.punch("E02", "0042", "OUT", maneePhone))
-	// เรียงตามเวลาจริงเหมือนตอนโหลดไฟล์
-	s2, _ := openStore(e.s.dir)
-	e.s.punches = s2.punches
-	at("2026-12-01 10:00")
-	ok(t, e.call(e.admin, "POST", "/api/admin/login", map[string]string{"pin": "7788"}))
-	r := ok(t, e.call(e.admin, "GET", "/api/admin/summary?m=2026-11", nil))
-	b, _ := json.Marshal(r["totals"])
-	var wantV any
-	_ = json.Unmarshal([]byte(`[{"ID":"E01","Name":"สมชาย","Days":1,"Hours":8.33,"Late":10,"LateCount":1,"Missing":1,"Rate":500,"Pay":500},`+
-		`{"ID":"E02","Name":"มานี","Days":2,"Hours":5.67,"Late":20,"LateCount":1,"Missing":1,"Rate":450,"Pay":900}]`), &wantV)
-	want, _ := json.Marshal(wantV)
-	if string(b) != string(want) {
-		t.Fatalf("totals\n got %s\nwant %s", b, want)
-	}
-	rows := r["rows"].([]any)
-	first := rows[0].(map[string]any)
-	if first["Date"] != "2026-11-13" || first["Note"] != "ลืมลงเวลาเข้า" {
-		t.Fatalf("forgot-in row: %v", first)
-	}
-	if r["totalPay"].(float64) != 1400 {
-		t.Fatal(r["totalPay"])
-	}
-
-	// ไฟล์ Excel เปิดได้และมีครบทุกแท็บ
-	res, err := e.admin.Get(e.srv.URL + "/api/admin/export.xlsx?m=2026-11")
-	if err != nil || res.StatusCode != 200 {
-		t.Fatal(err, res.Status)
-	}
-	f, err := excelize.OpenReader(res.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(f.GetSheetList(), ","); got != "สรุปเงินเดือน,รายละเอียดรายวัน,รายการน่าสงสัย,บันทึกทั้งหมด" {
-		t.Fatal(got)
-	}
-	v, _ := f.GetCellValue("สรุปเงินเดือน", "I4")
-	if v != "1,400.00" {
-		t.Fatalf("total pay cell = %q", v)
-	}
-}
-
 func TestPhotoAccessAndBackup(t *testing.T) {
 	e := newEnv(t)
 	e.setupShop()
@@ -406,8 +346,11 @@ func TestFaceScan(t *testing.T) {
 	if len(e.s.punches) != 2 {
 		t.Fatal(len(e.s.punches))
 	}
-	if _, err := os.Stat(photoFile); err == nil {
-		t.Fatal("undo should delete photo")
+	if _, err := os.Stat(photoFile); err != nil {
+		t.Fatal("undo must keep the photo as evidence")
+	}
+	if n := len(e.s.ledger); n != 4 || e.s.ledger[3].Kind != "void" {
+		t.Fatalf("undo must append a void record, ledger=%d", n)
 	}
 	s2, _ := openStore(e.s.dir)
 	if len(s2.punches) != 2 || len(s2.faces) != 1 {

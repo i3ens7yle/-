@@ -15,7 +15,7 @@
   <script>
   (function () {
     'use strict';
-    var A = App, $ = A.$, esc = A.esc, app = document.getElementById('app');
+    var A = App, $ = A.$, esc = A.esc, app = document.getElementById('app'), clockWarn = '';
 
     function boot() {
       A.api('/api/admin/status').then(function (s) {
@@ -26,6 +26,7 @@
           return;
         }
         if (!s.loggedIn) return gate(s.shopName);
+        clockWarn = s.clockWarning || '';
         run();
       }).catch(function (e) {
         app.innerHTML = A.header('') + '<main class="phone">' + A.notice('⚠️', 'เชื่อมต่อไม่ได้', e.message, true) + '</main>';
@@ -85,6 +86,7 @@
         : '';
 
       app.innerHTML = A.header(board.shopName) +
+        (clockWarn ? '<div class="banner warn" style="margin:12px 18px 0">⏰ ' + esc(clockWarn) + '</div>' : '') +
         '<main class="kiosk">' + (faceOn ? camBig : qrBig) +
           '<aside class="side">' +
             '<div class="card"><div class="stat"><h3 style="margin:0">อยู่ในร้านตอนนี้</h3><b data-count>0</b></div><div class="chips" data-inside></div></div>' +
