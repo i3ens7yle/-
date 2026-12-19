@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#17120d" />
+  <title>เมนู</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;600;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #17120d;
+      --card: #241c15;
+      --line: #3a2f24;
+      --text: #fff6e8;
+      --muted: #c9b8a1;
+      --accent: #f6b40e;
+      --accent-ink: #1b1306;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Noto Sans Thai", "Sukhumvit Set", "Thonburi", "Leelawadee UI", sans-serif;
+      font-size: 17px;
+      line-height: 1.5;
+      -webkit-text-size-adjust: 100%;
+    }
+    .wrap { max-width: 560px; margin: 0 auto; padding: 0 16px; }
+
+    header { padding: 28px 0 18px; text-align: center; }
+    header h1 { margin: 0; font-size: 32px; font-weight: 800; letter-spacing: -0.01em; }
+    header .tagline { margin: 4px 0 0; color: var(--muted); font-size: 16px; }
+    header .hours {
+      display: inline-block; margin-top: 12px; padding: 4px 12px;
+      border: 1px solid var(--line); border-radius: 999px;
+      color: var(--muted); font-size: 14px;
+    }
+    .table-chip {
+      display: inline-block; margin: 12px 0 0 6px; padding: 4px 12px;
+      background: var(--accent); color: var(--accent-ink);
+      border-radius: 999px; font-size: 14px; font-weight: 800;
+    }
+
+    nav {
+      position: sticky; top: 0; z-index: 5;
+      background: rgba(23, 18, 13, 0.94);
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--line);
+    }
+    nav .tabs {
+      position: relative; display: flex; gap: 8px; overflow-x: auto; padding: 10px 16px;
+      max-width: 560px; margin: 0 auto; scrollbar-width: none;
+    }
+    nav .tabs::-webkit-scrollbar { display: none; }
+    nav a {
+      flex: none; padding: 9px 16px; min-height: 44px; display: flex; align-items: center;
+      border-radius: 999px; background: var(--card); color: var(--text);
+      text-decoration: none; font-size: 15px; font-weight: 600; white-space: nowrap;
+      border: 1px solid var(--line);
+    }
+    nav a.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+
+    section { padding-top: 22px; scroll-margin-top: 70px; }
+    section h2 { margin: 0 0 10px; font-size: 21px; font-weight: 800; color: var(--accent); }
+
+    .item {
+      display: flex; align-items: center; gap: 14px;
+      padding: 14px; margin-bottom: 10px;
+      background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    }
+    .item .pic {
+      flex: none; width: 52px; height: 52px; border-radius: 12px;
+      display: grid; place-items: center; font-size: 28px; background: #2f251b;
+    }
+    .item .pic img { width: 100%; height: 100%; object-fit: cover; border-radius: 12px; }
+    .item .info { flex: 1; min-width: 0; }
+    .item .name { font-weight: 600; font-size: 18px; }
+    .item .desc { color: var(--muted); font-size: 14px; }
+    .item .price { flex: none; text-align: right; font-weight: 800; font-size: 21px; color: var(--accent); }
+    .item .price small { font-size: 13px; font-weight: 600; color: var(--muted); }
+    .item.soldout { opacity: 0.45; }
+    .item.soldout .price { color: var(--muted); font-size: 15px; }
+
+    footer { padding: 26px 0 40px; text-align: center; color: var(--muted); font-size: 14px; }
+    footer .note {
+      margin: 0 0 14px; padding: 12px; border: 1px dashed var(--line); border-radius: 12px;
+      color: var(--text); font-size: 16px;
+    }
+    footer p { margin: 4px 0; }
+  </style>
+</head>
+<body>
+  <header class="wrap">
+    <h1 id="shop-name"></h1>
+    <p class="tagline" id="shop-tagline"></p>
+    <span class="hours" id="shop-hours"></span><span id="table-chip"></span>
+  </header>
+
+  <nav><div class="tabs" id="tabs"></div></nav>
+
+  <main class="wrap" id="menu"></main>
+
+  <footer class="wrap">
+    <p class="note" id="shop-note"></p>
+    <p>ไม่จำหน่ายเครื่องดื่มแอลกอฮอล์แก่ผู้มีอายุต่ำกว่า 20 ปี</p>
+    <p>ดื่มแล้วไม่ขับ · ให้ร้านช่วยเรียกรถกลับบ้านได้</p>
+  </footer>
+
+  <script src="menu.js"></script>
+  <script>
+    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => (
+      { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+    ));
+
+    document.title = SHOP.name + " · เมนู";
+    document.getElementById("shop-name").textContent = SHOP.name;
+    document.getElementById("shop-tagline").textContent = SHOP.tagline || "";
+    document.getElementById("shop-hours").textContent = SHOP.hours || "";
+    document.getElementById("shop-note").textContent = SHOP.note || "";
+    if (!SHOP.note) document.getElementById("shop-note").remove();
+
+    // เลขโต๊ะจากลิงก์ เช่น ...?table=5 (เตรียมไว้สำหรับระบบสั่งอาหารภายหลัง)
+    const table = new URLSearchParams(location.search).get("table");
+    if (table && /^\d{1,3}$/.test(table)) {
+      document.getElementById("table-chip").innerHTML = '<span class="table-chip">โต๊ะ ' + esc(table) + "</span>";
+    }
+
+    const tabs = document.getElementById("tabs");
+    const main = document.getElementById("menu");
+
+    MENU.forEach((group, i) => {
+      const id = "cat-" + i;
+      tabs.insertAdjacentHTML("beforeend", '<a href="#' + id + '" data-id="' + id + '">' + esc(group.category) + "</a>");
+
+      const rows = group.items.map((it) => {
+        const pic = it.image
+          ? '<img src="' + esc(it.image) + '" alt="" loading="lazy">'
+          : esc(it.emoji || "🍽️");
+        const price = it.soldOut
+          ? "หมดแล้ว"
+          : "฿" + esc(it.price) + (it.unit ? "<small>" + esc(it.unit) + "</small>" : "");
+        return (
+          '<div class="item' + (it.soldOut ? " soldout" : "") + '">' +
+            '<div class="pic">' + pic + "</div>" +
+            '<div class="info"><div class="name">' + esc(it.name) + "</div>" +
+            (it.desc ? '<div class="desc">' + esc(it.desc) + "</div>" : "") + "</div>" +
+            '<div class="price">' + price + "</div>" +
+          "</div>"
+        );
+      }).join("");
+
+      main.insertAdjacentHTML("beforeend",
+        '<section id="' + id + '"><h2>' + esc(group.category) + "</h2>" + rows + "</section>");
+    });
+
+    // ไฮไลต์แท็บของหมวดที่กำลังดูอยู่
+    const links = [...tabs.querySelectorAll("a")];
+    let activeId = null;
+    const setActive = (id) => id !== activeId && (activeId = id, links.forEach((a) => {
+      const on = a.dataset.id === id;
+      a.classList.toggle("active", on);
+      if (on) tabs.scrollTo({ left: a.offsetLeft - 16, behavior: "smooth" });
+    }));
+    const sections = [...main.querySelectorAll("section")];
+    // กดแท็บแล้ว ให้แท็บนั้นติดอยู่จนกว่าหน้าจะเลื่อนเสร็จ
+    let lockUntil = 0;
+    links.forEach((a) => a.addEventListener("click", () => { lockUntil = Date.now() + 1200; setActive(a.dataset.id); }));
+    const onScroll = () => {
+      if (Date.now() < lockUntil) return;
+      let current = sections[0];
+      for (const s of sections) if (s.getBoundingClientRect().top < 120) current = s;
+      if (window.innerHeight + window.scrollY >= document.body.scrollHeight - 4) current = sections[sections.length - 1];
+      setActive(current.id);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+  </script>
+</body>
+</html>

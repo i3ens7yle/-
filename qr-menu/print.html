@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>พิมพ์ QR เมนู</title>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;800&display=swap" rel="stylesheet" />
+  <style>
+    @page { size: A4; margin: 10mm; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Noto Sans Thai", sans-serif; color: #111; background: #eee; }
+    .help { max-width: 190mm; margin: 16px auto; padding: 12px 16px; background: #fff8e1; border-radius: 8px; font-size: 15px; }
+    .help button { font: inherit; font-weight: 800; padding: 8px 18px; border: 0; border-radius: 8px; background: #f6b40e; cursor: pointer; }
+    .sheet {
+      width: 190mm; height: 277mm; margin: 0 auto 16px; background: #fff;
+      display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr;
+    }
+    .card {
+      border: 1px dashed #999; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; text-align: center; padding: 8mm;
+    }
+    .card .name { font-size: 26px; font-weight: 800; line-height: 1.2; }
+    .card .scan { margin: 2mm 0 4mm; font-size: 18px; }
+    .card img { width: 62mm; height: 62mm; }
+    .card .url { margin-top: 3mm; font-size: 10px; color: #666; word-break: break-all; }
+    @media print {
+      body { background: #fff; }
+      .help { display: none; }
+      .sheet { margin: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="help">
+    กด <button onclick="print()">พิมพ์</button> แล้วเลือกกระดาษ A4 · 1 แผ่นได้ 4 ใบ (ร้าน 20 โต๊ะ = พิมพ์ 5 แผ่น) ตัดตามเส้นประ
+  </div>
+  <div class="sheet" id="sheet"></div>
+
+  <script src="menu.js"></script>
+  <script>
+    const url = "https://i3ens7yle.github.io/-/qr-menu/";
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML =
+      '<div class="name"></div><div class="scan">📱 สแกนดูเมนู</div>' +
+      '<img src="qr-menu.png" alt="QR เมนู"><div class="url"></div>';
+    card.querySelector(".name").textContent = SHOP.name;
+    card.querySelector(".url").textContent = url;
+    const sheet = document.getElementById("sheet");
+    for (let i = 0; i < 4; i++) sheet.appendChild(card.cloneNode(true));
+  </script>
+</body>
+</html>
