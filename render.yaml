@@ -1,0 +1,23 @@
+# Render Blueprint — ระบบสั่งอาหาร QR อาม่าแคมป์ (ออนไลน์)
+# วิธีใช้ดูที่ qr-order/docs/DEPLOY-ONLINE.md
+services:
+  - type: web
+    name: amacamp-qr
+    runtime: node
+    plan: starter            # ต้องเป็นแพ็กเกจเสียเงิน (ใช้ที่เก็บข้อมูลถาวรได้ และเซิร์ฟเวอร์ไม่หลับ)
+    region: singapore
+    rootDir: qr-order
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /api/menu
+    disk:
+      name: amacamp-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: STAFF_PIN
+        sync: false          # Render จะถามให้กรอกตอนสร้าง: ตั้ง PIN 6 หลักขึ้นไป
+      - key: NODE_VERSION
+        value: 22
